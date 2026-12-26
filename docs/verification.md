@@ -70,6 +70,22 @@ This confirms call delivery for the Hindi demo. Spoken Hindi content has not bee
 - The deployed Tamil and Hinglish scripts matched the expected XML over GET and POST. The two offline scheduler previews completed. No live calls were placed in this round. Spoken language, intelligibility and the closing opt-out instructions still need a listener.
 - The temporary phone preview passed a local invitation check, filtered queue lookup, shipment lookup, customer reply and simulated reschedule. Headless Chrome displayed the test sign-in form. These are computer-only checks. Use the [physical phone procedure](../README.md#physical-phone-test) to verify touch controls, rotation and the on-screen keyboard.
 
+## Public release checks on 26 December 2026
+
+The [public repository](https://github.com/VineelKrishna/dellivery-ndr-rescue) and [live service](https://dellivery-ndr-rescue-03ox.onrender.com) were verified at revision `0fea878`. The [Linux CI run](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/51982464208) passed the Python tests, built the container and started Compose. The console, API checks, authentication and storage passed. A second health and API check passed after restart.
+
+The deployed service returned HTTP 200 for health with evaluation enabled. Unauthenticated access to the operations dashboard API returned HTTP 401. The following checks used fresh sandbox tenants and synthetic shipments through both evaluator POST routes. Each outcome was independently read back from the TMS.
+
+| Input | Verified outcome |
+| --- | --- |
+| English date and time | Scheduled one re-attempt even after replay |
+| Hinglish address correction | Updated the address, landmark, city and pincode |
+| Hindi confirmation | Converted the payment method to prepaid |
+| Tamil confirmation | Confirmed return to origin |
+| STOP | Persisted opt-out and suppressed the duplicate reply |
+
+The public customer chat endpoint returned HTTP 404 for the four multilingual evaluation conversations. This release uses a single free Render instance with temporary storage. The deployment excludes the private operations database and has no service TMS key, Gemini key or voice credentials.
+
 ## Limits
 
-The sample pack is public test data. Its language check is heuristic and intent is inferred from the expected action. These checks do not establish accuracy on unseen cases, actual payment completion, or pilot RTO reduction. Live voice checks were limited to personal demos. The live Gemini check covered one synthetic message. External messaging, Docker Compose and a public submission were outside this verification. The pilot separates operations storage from per-key evaluation databases and keeps evaluator credentials in memory. Use the original service key with the existing operations database. See the [setup instructions](../README.md).
+The sample pack is public test data. Its language check is heuristic and intent is inferred from the expected action. These checks do not establish accuracy on unseen cases, actual payment completion, or pilot RTO reduction. Live voice checks were limited to personal demos. The live Gemini check covered one synthetic message. External customer messaging and submission to a competition portal were outside this verification. The pilot separates operations storage from per-key evaluation databases and keeps evaluator credentials in memory. Use the original service key with the existing operations database. See the [setup instructions](../README.md).
