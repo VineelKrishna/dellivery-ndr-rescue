@@ -1,5 +1,7 @@
 # Dellivery NDR Rescue
 
+[Open the live app](https://dellivery-ndr-rescue-03ox.onrender.com/) · [Check service health](https://dellivery-ndr-rescue-03ox.onrender.com/api/health) · [Evaluator API](#evaluation-api)
+
 A multilingual failed-delivery recovery service and operations console. The Python backend uses SQLite and the standard library. The Python process also serves the compiled React and TypeScript console.
 
 [Discovery note](docs/discovery.md) · [TMS contract](docs/tms_contract.md) · [Verification](docs/verification.md) · [Compose checks](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/workflows/compose.yml)
@@ -76,6 +78,8 @@ The terminal prints the dashboard URL once at startup. The server writes timesta
 To watch the latest entries in another PowerShell window, run `Get-Content .\logs\dellivery.log -Tail 20 -Wait`. Press Ctrl+C in that window to stop watching. For a quick check of the server, open [health](http://127.0.0.1:8000/api/health).
 
 ## Evaluation API
+
+Use `https://dellivery-ndr-rescue-03ox.onrender.com` as the evaluator base URL. Visit `/api/health` before testing to allow a sleeping instance to start. The deployment accepts a sandbox key in the first request. Evaluators do not need the private operations token.
 
 Set `EVAL_ENABLED=true` for evaluation. Disable these routes on shared deployments outside evaluation windows.
 
