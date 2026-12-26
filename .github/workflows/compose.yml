@@ -1,0 +1,41 @@
+name: Test application and Docker Compose
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run offline tests
+        run: python -m unittest discover -s tests
+      - name: Prepare isolated configuration
+        run: |
+          cp .env.example .env
+          python -c 'import secrets,pathlib; p=pathlib.Path(".env"); p.write_text(p.read_text().replace("OPS_API_TOKEN=", "OPS_API_TOKEN="+secrets.token_urlsafe(32)).replace("NDR_POLL_INTERVAL_SECONDS=300", "NDR_POLL_INTERVAL_SECONDS=0"))'
+          docker compose version
+          docker compose config --quiet
+      - name: Build and start the service
+        run: docker compose up --build --wait --wait-timeout 120
+      - name: Verify health, frontend, auth, evaluator routes and writable storage
+        run: |
+          python scripts/check_release.py http://127.0.0.1:8000
+          docker compose exec -T rescue python -c "from app.config import settings; from pathlib import Path; assert Path(settings.database_path).is_file() and Path(settings.log_file).is_file(); assert not settings.voice and not settings.tms_api_key and not settings.llm_api_key"
+          docker compose restart rescue
+          docker compose up -d --wait --wait-timeout 90
+          python scripts/check_release.py http://127.0.0.1:8000
+      - name: Show container status
+        if: always()
+        run: docker compose ps --all
+      - name: Shut down the CI service
+        if: always()
+        run: docker compose down

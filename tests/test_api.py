@@ -1,0 +1,238 @@
+import json
+import os
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from unittest.mock import Mock, patch
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+
+_test_data = tempfile.TemporaryDirectory()
+os.environ["DATABASE_PATH"] = str(Path(_test_data.name) / "api.sqlite3")
+os.environ["EVAL_ENABLED"] = "true"
+os.environ["OPS_API_TOKEN"] = "test-ops-token"
+os.environ["VOICE_ENABLED"] = "false"
+os.environ["BRAND_RULES_JSON"] = "{}"
+os.environ["LLM_API_KEY"] = ""
+os.environ["APP_ENV"] = "development"
+os.environ["TMS_API_KEY"] = ""
+os.environ["NDR_POLL_INTERVAL_SECONDS"] = "0"
+
+from app import main as api  # noqa: E402
+
+
+class APIContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), api.Handler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        api._stop.set()
+        _test_data.cleanup()
+
+    def create_conversation(self, awb):
+        shipment = api.store.upsert_shipment({"awb": awb, "ndr_reason": "customer unavailable"})
+        cid, messages = api.agent.start(shipment)
+        self.assertTrue(messages[0]["text"])
+        return cid
+
+    def request(self, path, method="GET", body=None, authorization="Bearer test-ops-token"):
+        headers = {"Content-Type": "application/json"}
+        if path.startswith("/api/ops/") and authorization:
+            headers["Authorization"] = authorization
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = Request("http://127.0.0.1:" + str(self.port) + path, data=data, method=method, headers=headers)
+        try:
+            with urlopen(req, timeout=5) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except HTTPError as error:
+            return error.code, json.loads(error.read().decode("utf-8"))
+
+    def test_operations_require_configured_bearer_token(self):
+        for auth in (None, "Bearer wrong", "test-ops-token"):
+            self.assertEqual(401, self.request("/api/ops/dashboard", authorization=auth)[0])
+            self.assertEqual(401, self.request("/api/ops/sync", "POST", {}, auth)[0])
+        self.assertEqual((200, {"authorized": True}), self.request("/api/ops/session"))
+        with patch.object(api, "settings", replace(api.settings, ops_api_token="")):
+            self.assertEqual(401, self.request("/api/ops/session")[0])
+            self.assertEqual(401, self.request("/api/ops/sync", "POST", {})[0])
+            self.assertEqual(200, self.request("/api/health")[0])
+
+    def test_eval_isolated_from_operations_other_keys_and_customer_chat(self):
+        awb = "API-1"
+        ops = self.create_conversation(awb)
+        self.request("/api/ops/conversations/" + ops + "/takeover", "POST", {})
+        endpoint = "/api/eval/conversations"
+        clients = {"eval-one": Mock(), "eval-two": Mock()}
+        for client in clients.values():
+            client.get_case.return_value = {"awb": awb, "ndr_id": "event", "preferred_language": "en",
+                                            "reason_code": "CUSTOMER_NOT_REACHABLE"}
+            client.write_action.return_value = {"success": True}
+
+        def start(key):
+            status, result = self.request(endpoint, "POST", {"awb": awb, "tms_api_key": key})
+            self.assertEqual(200, status, result)
+            return result["conversation_id"]
+
+        def stop(cid):
+            return self.request(endpoint + "/" + cid + "/messages", "POST", {"text": "STOP"})
+
+        with patch.object(api, "TMSClient", side_effect=lambda config, key: clients[key]):
+            first, second = start("eval-one"), start("eval-two")
+            self.assertEqual(3, len({ops, first, second}))
+            self.assertEqual(first, start("eval-one"))
+            tenant = api.evaluations.session(first)
+            self.assertIsNone(tenant.settings.voice)
+            self.assertNotIn("eval-one", str(tenant.store.path))
+            self.assertEqual(1, len(tenant.store.list_messages(first)))
+            self.assertIsNone(api.store.get_conversation(first))
+            self.assertEqual(404, stop(ops)[0])
+            chat = "/api/chat/conversations/" + first
+            self.assertEqual(404, self.request(chat)[0])
+            self.assertEqual(404, self.request(chat + "/messages", "POST", {"text": "STOP"})[0])
+            with patch.object(api, "evaluations", api.EvaluationRegistry(api.settings)):
+                self.assertEqual(404, stop(first)[0])
+                self.assertEqual(first, start("eval-one"))
+                status, result = stop(first)
+                self.assertEqual((200, {"messages": []}), stop(first))
+        self.assertEqual(200, status)
+        self.assertEqual(["text"], list(result["messages"][0].keys()))
+        self.assertIn("opted out", result["messages"][0]["text"].lower())
+        clients["eval-one"].write_action.assert_called_once()
+        clients["eval-two"].write_action.assert_not_called()
+        self.assertFalse(api.evaluations.session(second).store.latest(awb)["opted_out"])
+        self.assertTrue(api.store.latest(awb)["human_owned"])
+
+    def test_sync_distinguishes_attempts_and_preserves_history_and_stop(self):
+        awb = "REPEAT"
+        client = Mock()
+        client.get_shipment.return_value = {}
+        one = {"awb": awb, "ndr_id": "one", "attempt_no": 1, "reason_code": "CUSTOMER_NOT_REACHABLE"}
+        two = {**one, "attempt_no": 2, "ndr_id": "two", "reason_code": "ADDRESS_ISSUE"}
+        client.get_ndrs.return_value = [one, one]
+        self.assertEqual((2, 1), api._run_sync(client))
+        old = api.store.latest(awb)["id"]
+        self.request("/api/ops/conversations/" + old + "/takeover", "POST", {})
+        client.get_ndrs.return_value = [two, one]
+        self.assertEqual((2, 1), api._run_sync(client))
+        current = api.store.latest(awb)
+        self.assertNotEqual(old, current["id"])
+        self.assertFalse(current["human_owned"])
+        self.assertEqual("collect_address", current["state"])
+        self.assertEqual("superseded", api.store.get_conversation(old)["state"])
+        self.assertEqual(1, len(api.store.list_messages(current["id"])))
+        self.assertEqual(1, api.store.list_shipments(query=awb)["total"])
+        chat = "/api/chat/conversations/" + old
+        self.assertEqual(one["reason_code"], self.request(chat)[1]["shipment"]["ndr_reason"])
+        self.assertEqual([], api.agent.process(old, "yes"))
+        client.get_ndrs.return_value = [two, {**one, "ndr_id": "late"}]
+        self.assertEqual((2, 0), api._run_sync(client))
+        client.write_action.return_value = {"success": True}
+        with patch.object(api.agent, "tms_factory", return_value=client):
+            api.agent.process(old, "STOP")
+        client.get_ndrs.return_value = [{**one, "attempt_no": 3, "ndr_id": "three"}]
+        self.assertEqual((1, 0), api._run_sync(client))
+        self.assertTrue(api.store.latest(awb)["opted_out"])
+        client.write_action.assert_called_once()
+
+    def test_unordered_replays_do_not_reopen_an_earlier_batch(self):
+        client = Mock()
+        client.get_shipment.return_value = {}
+        shipment = {"awb": "BATCH", "id": "shipment"}
+        client.get_ndrs.return_value = [{"id": key, "shipment": shipment} for key in ("A", "B")]
+        self.assertEqual((2, 1), api._run_sync(client))
+        client.get_ndrs.return_value.reverse()
+        self.assertEqual((2, 0), api._run_sync(client))
+        client.get_ndrs.return_value.insert(0, {"id": "C", "shipment": shipment})
+        self.assertEqual((3, 1), api._run_sync(client))
+        self.assertEqual((3, 0), api._run_sync(client))
+
+    def test_resolved_attempt_stays_in_history_but_leaves_resolved_queue(self):
+        event = {"awb": "REOPEN", "attempted_at": "2026-12-24T12:00:00Z", "ndr_reason": "ADDRESS_ISSUE"}
+        old, _, _ = api.agent.receive_ndr(event)
+        api.store.update_conversation(old, status="resolved", resolution="address_updated",
+                                      reminder_due_at=None, collected={"address": "old"})
+        resolved = api.store.dashboard()["resolved_shipments"]
+        self.assertFalse(api.agent.receive_ndr({**event, "attempted_at": "2026-12-24T17:30:00+05:30"})[2])
+        new, _, created = api.agent.receive_ndr({**event, "attempted_at": "2026-12-25T12:00:00Z"})
+        self.assertTrue(created)
+        self.assertEqual("resolved", api.store.get_conversation(old)["status"])
+        self.assertEqual({}, api.store.get_conversation(new)["collected"])
+        self.assertEqual(resolved - 1, api.store.dashboard()["resolved_shipments"])
+        self.assertNotIn("REOPEN", api.store.refresh_candidates())
+        self.assertEqual(0, api.store.list_shipments(query="REOPEN", status="resolved")["total"])
+
+    def test_concurrent_ingestion_and_failed_rollover_are_atomic(self):
+        event = {"awb": "RACE", "attempt_no": 1, "ndr_reason": "customer unavailable"}
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            results = list(workers.map(api.agent.receive_ndr, [event] * 6))
+        self.assertEqual(1, sum(created for _, _, created in results))
+        self.assertEqual(1, len({cid for cid, _, _ in results}))
+        previous = api.store.latest("RACE")
+        new = {**event, "attempt_no": 2}
+        with patch.object(api.agent, "_reply", side_effect=RuntimeError("interrupted")):
+            with self.assertRaises(RuntimeError):
+                api.agent.receive_ndr(new)
+        self.assertEqual(previous, api.store.latest("RACE"))
+        self.assertTrue(api.agent.receive_ndr(new)[2])
+
+    def test_stop_during_takeover_blocks_operator_and_resume(self):
+        cid = self.create_conversation("API-3")
+        ops = "/api/ops/conversations/" + cid
+        chat = "/api/chat/conversations/" + cid + "/messages"
+        self.assertEqual(200, self.request(ops + "/takeover", "POST", {})[0])
+        self.assertEqual((200, {"messages": []}), self.request(chat, "POST", {"text": "hello"}))
+        self.assertEqual(200, self.request(ops + "/messages", "POST", {"text": "How can I help?"})[0])
+        self.assertEqual(200, self.request(chat, "POST", {"text": "STOP"})[0])
+        for operation in ("/messages", "/resume", "/takeover"):
+            self.assertEqual(409, self.request(ops + operation, "POST", {"text": "hello"})[0])
+        self.assertEqual((200, {"messages": []}), self.request(chat, "POST", {"text": "hello"}))
+
+    def test_customer_chat_and_dashboard_read_persisted_data(self):
+        cid = self.create_conversation("API-2")
+        status, result = self.request("/api/chat/conversations/" + cid)
+        self.assertEqual(200, status)
+        self.assertEqual("API-2", result["shipment"]["awb"])
+        self.assertGreaterEqual(len(result["messages"]), 1)
+        status, dashboard = self.request("/api/ops/dashboard")
+        self.assertEqual(200, status)
+        self.assertGreaterEqual(dashboard["total_ndr_shipments"], 1)
+
+    def test_voice_filter_and_details_are_operations_only(self):
+        cid = self.create_conversation("API-VOICE")
+        stamp = "2026-12-25T06:00:00+00:00"
+        api.store.update_conversation(cid, reminder_due_at=stamp)
+        self.assertTrue(api.store.record_reminder(api.store.get_conversation(cid), stamp, "Reminder",
+                                                  ("private-reference", stamp)))
+        job = api.store.voice_jobs(stamp)[0]
+        self.assertTrue(api.store.claim_voice(job, stamp, "2026-12-24T06:00:00+00:00"))
+        job["phase"] = "dispatching"
+        api.store.finish_voice(job, "rejected", stamp, http_status=400, code="21219", reason="recipient verification")
+        status, queue = self.request("/api/ops/shipments?voice=rejected")
+        self.assertEqual(200, status)
+        self.assertEqual(["API-VOICE"], [s["awb"] for s in queue["items"]])
+        self.assertEqual("rejected", queue["items"][0]["voice_status"])
+        self.assertNotIn("private-reference", json.dumps(queue))
+        self.assertEqual(0, self.request("/api/ops/shipments?voice=completed")[1]["total"])
+        self.assertEqual(1, self.request("/api/ops/dashboard")[1]["voice_counts"]["rejected"])
+        detail = self.request("/api/ops/shipments/API-VOICE")[1]
+        outcome = next(e for e in detail["timeline"] if e["kind"] == "voice_call_finished")
+        self.assertEqual("21219", outcome["details"]["code"])
+        public = self.request("/api/chat/conversations/" + cid)[1]
+        self.assertNotIn("timeline", public)
+        self.assertNotIn("21219", json.dumps(public))
+
+
+if __name__ == "__main__":
+    unittest.main()
