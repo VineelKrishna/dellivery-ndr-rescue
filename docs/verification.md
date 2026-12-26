@@ -1,0 +1,75 @@
+# Dellivery NDR Rescue pilot review
+
+Reviewed on 22 December 2026 against the problem statement, client brief, kickoff transcript, supplied TMS contract and release pack. This review covers a local single-process pilot.
+
+## Findings and changes
+
+| Area | Finding | Change and evidence |
+|---|---|---|
+| M1 Discovery | The discovery note lacked the client's pilot thresholds. | Added contact, RTO, re-attempt, time and cost targets. See [discovery](discovery.md). |
+| M2 Integration | A shipment response alone can omit the reason and language. The product list could also be mistaken for the shipment. | Combined the matching NDR and shipment, and checked the resulting language and reason on live sandbox records. Rate limiting is shared by clients using the same key. |
+| M3 Conversation | The original COD opening was generic. Split answers and negated or ambiguous requests could lead to incorrect actions. | Added a payment question, legacy consent handling, date and slot validation, a separate order verification flow, and restrictions on model suggestions. |
+| M4 Write-back | A lost response could produce an uncertain result, and a historical slot could be mistaken for the current booking. | Persist each operation key, check the current requested fields, and recheck pending operations after restart, restored evaluator credentials or manual resume. A booking replay produced one scheduling event in the sandbox. |
+| M5 Operations | Large queues were hard to navigate and some filters were incomplete. | Added paging and outcome filtering, refreshed the queue and detail views, and checked all 40 pages over HTTP. |
+| M6 Safety | An opted-out conversation could be reopened through operations controls. | STOP blocks further replies and resume. Tests cover operator takeover, the model vocabulary restriction, ambiguous requests and retry behavior. |
+
+## Evidence
+
+- `python -m unittest discover -s tests` passed 40 tests. They include mocked timeouts, rate limits, a lost response, a restart and redacted model input.
+- `python scripts/evaluate.py` passed 300 of 300 supplied scenarios with a simulated TMS. The checks cover outcome, intended TMS action, first reply language, first intent for cases with messages, and date, slot or address details where applicable. The clock is fixed to a Tuesday so the sample offsets are service days. A separate test checks Sunday rejection.
+- `python scripts/verify_sandbox.py --isolated-tenant` verified re-attempt, address, prepaid request, return and STOP on five newly created sandbox shipments through the evaluation endpoints. The script reads back each shipment. A prepaid request leaves payment pending.
+- `npm.cmd --prefix frontend run build` passed TypeScript compilation and bundling. The server returned the console and chat HTML, JavaScript, CSS, health, dashboard, shipment pages and chat history over HTTP. This check did not exercise a browser visually.
+- A temporary copy of the existing database yielded 2,000 distinct shipments, 757 with CUSTOMER_NOT_REACHABLE. All 2,000 conversations were pending. Contact counts reflect messages stored in the web chat. No delivered rescues were recorded, so cost per rescue is undefined.
+
+## Voice bonus update, 23 December 2026
+
+The complete suite passed 53 tests, including 12 dedicated voice tests. The 300-case offline evaluation and the TypeScript/Vite build also passed. The offline preview completed in English, Hindi, Hinglish and Tamil. The live self-test code path was exercised with a simulated HTTPS connection. A read-only sandbox check confirmed that the open shipment and phone matched. Database migration on a temporary copy retained all prior row counts, passed the SQLite integrity check and created zero voice jobs for 2,000 existing shipments.
+
+Tests cover STOP while ringing, cancellation after a reply or takeover, changed numbers, TMS outages, cooldown, duplicate submission, status polling and restart recovery. The live provider remains disabled. No real call was placed or audio evaluated. See the [voice setup and demo](../README.md#outbound-voice-fallback).
+
+## Dashboard and chat checks, 25 December 2026
+
+The frontend production build and all 61 Python tests passed. Visual testing used a temporary local database with 2,000 demo shipments. TMS operations were simulated and live LLM and voice access were disabled.
+
+| Browser | Checks completed |
+|---|---|
+| Chrome on Windows | Reviewed the desktop queue and tested 320, 390 and 768 pixel wide browser frames. Opened filters, selected a shipment, switched between chat and details, returned to the queue and checked that the takeover notice disappeared. Sent a long demo message and checked wrapping and automatic refresh. |
+| Brave on Windows | Expanded the compact overview, resized to desktop width, verified the reply box and timeline control were visible, resumed AI handling, checked that the notice disappeared and opened the customer chat. |
+
+Both browsers use Chromium. No physical phone was connected. On an Android phone and an iPhone, the remaining checks are to open a demo shipment, switch between chat and details, rotate the screen and type with the on-screen keyboard open. Check that the newest reply and send button stay visible, that older messages remain readable during refresh and that the queue retains its filters when returning from a shipment.
+
+## Live personal voice demo, 25 December 2026
+
+The project owner confirmed receiving the call and hearing the intended English Dellivery reminder using the hosted TwiML demo. The personal demo window is 10:00 to 23:00 IST. The automatic customer worker remains disabled and retains its 10:00 to 18:00 IST window.
+
+## Automatic multilingual voice checks
+
+The deployed Worker returned the expected English, Hindi, Hinglish and Tamil XML over GET and POST. Four synthetic shipments ran through the due-reminder scheduler and the real Worker checks using a simulated TMS and simulated Twilio call submission and polling. Each selected its own language route and ended in the team queue with a completed call. The rescued delivery count stayed at zero.
+
+Tests cover the scheduled job, exact script checks, duplicate status suppression, rejection details, queue filtering, migration of earlier outcomes and isolation from public chat. Dashboard components rendered with simulated completed and rejected outcomes. The new interface has not had a visual browser pass.
+
+Twilio rejected the first personal Hindi scheduler test with HTTP 400, categorized as a trial restriction. After the demo switched to the three fields used in the English test (`From`, `To`, `Url`), the project owner confirmed that the automatic no-reply test completed and the call reached their phone. The exact cause of the initial rejection remains unknown.
+
+This confirms call delivery for the Hindi demo. Spoken Hindi content has not been separately confirmed. Tamil and Hinglish have passed script and simulation checks only. The customer worker retains additional timeout, duration and recording settings that have not been verified live.
+
+## Operations and evaluation checks on 26 December 2026
+
+- All 76 automated tests passed. The 300-case offline run passed every case against the simulated TMS.
+- Replayed 2,000 shipment records from a read-only snapshot into a temporary copy. The dashboard totals stayed unchanged and zero new conversations opened.
+- Verified two evaluator keys and an operations conversation on the same AWB remained independent. Tests also cover restart, repeated submissions, old chat links, STOP, simultaneous NDRs, rollback and stale voice reminders.
+- Checked the configured operations token against a temporary local server. Missing and incorrect tokens returned HTTP 401. The configured token returned HTTP 200. The frontend build and React render checks passed. These checks did not include an interactive browser session, a live TMS write or a phone call.
+
+## Gemini and dashboard checks on 26 December 2026
+
+- One approved synthetic delivery request reached Gemini and returned HTTP 200. Gemini and the rules identified a reschedule request. No TMS action ran. The separate offline suite passed all 81 tests and the simulated TMS evaluation passed all 300 cases.
+- The TypeScript and Vite production build passed. Headless Chrome exercised the sign-in screen, menus, pause and resume, manual refresh success and failure, chat link dialog and sign-out at widths of 1440, 1024, 390 and 320 pixels.
+- The browser checks used synthetic shipments, simulated sharing and simulated clipboard success and denial. No link was sent. These checks do not verify a public deployment, a physical phone or a device's native share sheet.
+
+## Physical test preparation on 26 December 2026
+
+- The deployed Tamil and Hinglish scripts matched the expected XML over GET and POST. The two offline scheduler previews completed. No live calls were placed in this round. Spoken language, intelligibility and the closing opt-out instructions still need a listener.
+- The temporary phone preview passed a local invitation check, filtered queue lookup, shipment lookup, customer reply and simulated reschedule. Headless Chrome displayed the test sign-in form. These are computer-only checks. Use the [physical phone procedure](../README.md#physical-phone-test) to verify touch controls, rotation and the on-screen keyboard.
+
+## Limits
+
+The sample pack is public test data. Its language check is heuristic and intent is inferred from the expected action. These checks do not establish accuracy on unseen cases, actual payment completion, or pilot RTO reduction. Live voice checks were limited to personal demos. The live Gemini check covered one synthetic message. External messaging, Docker Compose and a public submission were outside this verification. The pilot separates operations storage from per-key evaluation databases and keeps evaluator credentials in memory. Use the original service key with the existing operations database. See the [setup instructions](../README.md).

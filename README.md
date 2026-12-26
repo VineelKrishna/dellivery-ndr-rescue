@@ -1,0 +1,232 @@
+# Dellivery NDR Rescue
+
+A multilingual failed-delivery recovery service and operations console. The Python backend uses SQLite and the standard library. The Python process also serves the compiled React and TypeScript console.
+
+[Discovery note](docs/discovery.md) · [TMS contract](docs/tms_contract.md) · [Verification](docs/verification.md) · [Compose checks](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/workflows/compose.yml)
+
+## Start locally
+
+With the console built and `.env` configured, run `python -m app.main` from the project root and open [the console](http://127.0.0.1:8000). Use Python 3.10 or newer. After editing settings, restart the process. The app loads `.env` automatically and gives existing shell variables priority. Check [health](http://127.0.0.1:8000/api/health) for `eval_enabled`.
+
+On a fresh checkout, copy the template once with `Copy-Item .env.example .env`. Build the frontend with `npm.cmd ci` and `npm.cmd run build` from `frontend`. Skip dependency installation if the existing dependencies are already installed. For development, run `npm.cmd run dev` in that folder with the Python server in a second terminal.
+
+### Sign in to operations
+
+Open the console, paste only the value after `OPS_API_TOKEN=` from the private `.env`, and select **Sign in**. For a fresh installation, generate your own value with `python -c "import secrets; print(secrets.token_urlsafe(32))"`, set it once in `.env` and restart the server. Keep this value private. Use **Sign out** to clear the console. Reloading the page also clears access.
+
+Every operations read and write requires an `Authorization: Bearer <OPS_API_TOKEN>` header. A missing server token disables operations access, including in development. The customer chat link and evaluator routes work independently. Treat each conversation link as private.
+
+### Dashboard controls and customer links
+
+Select **OP** or the sidebar **•••** button to check when the queue last updated, pause or resume automatic refresh in this tab, or sign out. Pausing affects the queue and open shipment view in this tab only. Background polling and reminders continue. The refresh arrow reads the saved queue and metrics, preserves the active filters and shows a timestamp on success. **Sync TMS** fetches shipments from the sandbox.
+
+Select a shipment and use **Open chat** to preview the customer view. Use **Chat link** to check the AWB and copy a private link for the current conversation. The dialog offers a native share option on supported devices for non-local links. If the browser blocks clipboard access, the field selects the URL for manual copying. Anyone with the link can read and reply. Verify the recipient before sharing.
+
+The link uses the console origin by default. A link starting with `http://127.0.0.1` works only on this computer. For remote customers, serve the customer chat and its API over HTTPS. If that address differs from the dashboard origin, set `PUBLIC_CHAT_BASE_URL` to the deployed HTTPS origin without a path, credentials or query parameters, then restart. This setting only changes the links. It does not publish the app.
+
+### Physical phone test
+
+Use a trusted Wi-Fi network shared by the computer and phone. From the project root in PowerShell, run the following commands to launch an isolated 15-minute test. This preview serves the built frontend with four synthetic shipments and a simulated delivery service. It does not load the main database or use Twilio, Gemini or the TMS.
+
+```powershell
+$wifi = Get-NetIPAddress -InterfaceAlias 'Wi-Fi' -AddressFamily IPv4 | Select-Object -First 1
+python scripts/mobile_preview.py --host $wifi.IPAddress
+```
+
+Open the entire printed URL in the phone browser. The sign-in form should identify itself as a phone test. Tap **Sign in** using the prefilled test value. Never enter real credentials or customer details into this HTTP preview. The temporary invitation is private to the test. Use the same browser to open chat.
+
+1. Search for `DEMO-1`, open it and switch between **Chat** and **Details**. Rotate to landscape and back. Verify the controls remain reachable and returning to **Queue** keeps the filter.
+2. Choose **Open chat** and type `Please reschedule`. Check that the keyboard leaves the input and send button usable. Send the message and check that the latest reply stays visible.
+3. Scroll up, wait for a refresh, then check that older messages remain readable. Return to the operator tab and check that the reply appears there too.
+4. Stop the preview with Ctrl+C or let it expire. The preview supports queue, filters, shipment details and customer messages. Live sync, operator writes and external sharing are excluded.
+
+For a USB-connected Android device with an existing ADB setup, leave the server on loopback with `python scripts/mobile_preview.py`. Use `adb reverse tcp:8765 tcp:8765` and open the printed link on the phone. Remove this specific forwarding rule with `adb reverse --remove tcp:8765` after testing.
+
+### Gemini and local validation
+
+With the configured model, routine timing, address-change, payment and refusal requests use both the structured classifier and local checks. The model receives ordered, allowlisted delivery words and fixed flow and language labels. STOP, explicit yes/no replies, address collection and human-owned chats stay local. Model-only predictions can ask a follow-up question. Conflicting intents prompt clarification. TMS writes still require local validation.
+
+Expand **Shipment timeline** to see the source on new intent events. **Gemini + rules** indicates agreement. **Gemini follow-up** indicates a model-selected question. **rules fallback** indicates an unavailable or invalid model response or an active cooldown. The app waits 60 seconds after authentication, billing or rate-limit errors and 10 seconds after network errors before trying the model on another eligible turn. It never resubmits the original message automatically. More eligible turns now consume model quota.
+
+### Connect the sandbox
+
+Use the original tenant key for the existing database. Put it in the private `.env` as `TMS_API_KEY=your_key` or start the service in the shell where the variable is already set. Never share this file. Without a service key the stored console data is still readable and the evaluation API can use its own request key.
+
+If you need a new tenant, the following PowerShell commands create one and set its key for this terminal session. Use a separate database for the new tenant because shipment IDs may overlap. Keep this session open while running the service.
+
+```powershell
+$tenant = Invoke-RestMethod -Method Post -Uri 'https://d2fx6o52qv8n2b.cloudfront.net/v1/sandbox/tenants' -ContentType 'application/json' -Body '{"name":"NDR Rescue pilot"}'
+$env:TMS_API_KEY = $tenant.api_key
+$env:DATABASE_PATH = "./data/new-tenant.sqlite3"
+python -m app.main
+```
+
+The server keeps running until Ctrl+C. Polling begins at startup with a configured key and repeats after each 300-second interval. A later log with `conversations_started=0` means there were no new conversations to open. Set `NDR_POLL_INTERVAL_SECONDS=0` for manual **Sync TMS** only. Each sync also checks up to five previously resolved shipments for delivery updates. The reminder worker runs separately. Existing conversations keep their original messages. The web chat is at `/chat/{conversation_id}`.
+
+### Repeat delivery failures
+
+Each new NDR on an AWB gets a fresh conversation. The queue shows the latest attempt and the shipment timeline retains earlier events. Replies to old chats cannot change a new delivery. STOP still opts the shipment out. A new failure waits for review if a previous TMS write has an uncertain result.
+
+The service deduplicates by NDR identifier, falling back to attempt number, attempt time, then AWB and reason. It selects the newest attempt in a poll using the attempt number and timestamp when available. Feeds without any distinguishing metadata cannot reliably separate identical failures.
+
+## Server logs
+
+The terminal prints the dashboard URL once at startup. The server writes timestamped JSON lines to `logs/dellivery.log` and creates the directory automatically. Each file rotates at 5 MiB. The five most recent backups have suffixes `.1` through `.5`, newest first. Docker Compose uses the `rescue_logs` volume. Run `docker compose exec rescue tail -n 20 /app/logs/dellivery.log` to read it.
+
+To watch the latest entries in another PowerShell window, run `Get-Content .\logs\dellivery.log -Tail 20 -Wait`. Press Ctrl+C in that window to stop watching. For a quick check of the server, open [health](http://127.0.0.1:8000/api/health).
+
+## Evaluation API
+
+Set `EVAL_ENABLED=true` for evaluation. Disable these routes on shared deployments outside evaluation windows.
+
+POST /api/eval/conversations
+
+Request:
+
+    {"awb":"SHIPMENT_AWB","tms_api_key":"TMS_API_KEY"}
+
+Response:
+
+    {"conversation_id":"...","messages":[{"text":"..."}]}
+
+POST /api/eval/conversations/{id}/messages
+
+Request:
+
+    {"text":"Please deliver tomorrow evening"}
+
+Response:
+
+    {"messages":[{"text":"..."}]}
+
+The first request checks the AWB against the live TMS using the supplied evaluator key. Local evaluation databases are separate from operations and stored under `<DATABASE_PATH>.eval/`, one per TMS base URL and key. Their filenames contain a digest. The evaluator key stays in memory. Evaluation sessions cannot place voice calls, use the operations key as a fallback, or be opened via customer chat.
+
+After a restart, repeat the first request with the same AWB and key to reconnect to the saved attempt. A new NDR starts a fresh chat. Use a dedicated sandbox tenant for independent testing. Using the same TMS tenant as operations can still change the same remote shipment records. For entirely offline testing, run `python scripts/evaluate.py`.
+
+## TMS integration
+
+The sandbox contract is recorded in `data/tms-openapi.txt`. The adapter uses bearer authentication, a shared 30 requests/minute limiter per key, 50-item NDR pages, the documented shipment/NDR routes, pincode serviceability checks, and the documented re-attempt, address, prepaid, RTO, and opt-out write schemas. Writes reuse the persisted operation key through `Idempotency-Key`; ambiguous results are reconciled against shipment state or assigned for human review. Set the returned tenant key in `TMS_API_KEY`; never commit it. See `docs/tms_contract.md` for the request details and key setup.
+
+## Configuration
+
+| Variable | Purpose |
+|---|---|
+| LOG_FILE | Server log path, defaults to `./logs/dellivery.log` |
+| LOG_LEVEL | Minimum severity, defaults to `INFO`. Use `WARNING` for warnings and errors only. |
+| DATABASE_PATH | SQLite file path; use a managed PostgreSQL adapter for a multi-worker production rollout |
+| EVAL_ENABLED | Enables the exact evaluation routes |
+| OPS_API_TOKEN | Required for all operations APIs and dashboard sign-in |
+| PUBLIC_CHAT_BASE_URL | Optional HTTPS origin serving the same customer chats |
+| TMS_BASE_URL | TMS sandbox or production API base URL |
+| TMS_API_KEY | Optional service-level key; evaluator key can be supplied at conversation start |
+| TMS_AUTH_HEADER / TMS_AUTH_SCHEME | Documented TMS authentication header and optional scheme |
+| TMS_OPENAPI_PATH | Optional machine-readable TMS schema path; this sandbox publishes text docs |
+| TMS_*_ROUTE | Documented sandbox route overrides, formatted METHOD:/path |
+| TMS_IDEMPOTENCY_HEADER / TMS_IDEMPOTENCY_CONFIRMED | Documented idempotent write header and confirmation |
+| LLM_BASE_URL / LLM_API_KEY / LLM_MODEL | Optional OpenAI-compatible chat completions endpoint; rules work without it |
+| PILOT_COST_INR | Optional total pilot spend divided by the count of TMS-confirmed deliveries |
+| BRAND_RULES_JSON | Optional JSON object keyed by the TMS brand name |
+| REMINDER_AFTER_SECONDS | Delay before one persisted reminder is sent |
+| NDR_POLL_INTERVAL_SECONDS | TMS polling interval; set to 0 to disable background polling |
+| HOST / PORT | Bind address and port; Docker uses 0.0.0.0:8000 |
+
+Example brand policy in `.env`
+
+```dotenv
+BRAND_RULES_JSON={"Demo":{"tone":"formal","languages":["en","hi"],"actions":["address","reschedule"]}}
+```
+
+Languages are `en`, `hi`, `hinglish` and `ta`. Actions are `reschedule`, `address`, `prepaid` and `refusal`. Omit a list to allow all choices. Restricted languages or actions trigger a handoff. STOP always takes priority. Formal tone adds a customer service introduction.
+
+## Outbound voice fallback
+
+The optional [Twilio Calls API](https://www.twilio.com/docs/voice/api/call-resource) integration makes a short one-way reminder call. It uses [speech synthesis](https://www.twilio.com/docs/voice/twiml/say/text-speech) to ask the customer to reply in the existing delivery chat. The prompt contains no name, tracking number, address or payment information. The call is not recorded. English, Hindi, Hinglish and Tamil templates are available. Hinglish uses Hindi synthesis.
+
+### Preview without a phone call
+
+Run `python scripts/demo_voice.py --language ta`. Choose `en`, `hi`, `hinglish` or `ta`. The preview prints the script and simulates a no-reply conversation, one reminder, call submission and completion. It uses a temporary database, simulated TMS data and a local voice provider. It does not play audio or dial a number.
+
+### Test a real call on your own phone
+
+1. Keep `VOICE_ENABLED=false`. In your private `.env`, set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM_NUMBER` from your [Twilio Console](https://console.twilio.com/). Use a voice-capable, authorized non-Indian caller ID in international format. Check destination permissions and [Twilio's India calling guidelines](https://www.twilio.com/en-us/guidelines/in/voice).
+2. Set `VOICE_CONSENTED_NUMBERS` to only your own approved Indian mobile number in +91 format. Never treat sample shipment numbers as permission to call.
+3. The personal demo runs from 10:00 until 23:00 IST. For the verified English reminder, use the hosted delivery instructions below. For inline TwiML, the command is `python scripts/demo_voice.py --language en --call-my-number`. Each invocation can place one billable call. This isolated self-test uses a synthetic shipment and a two-second delay. The temporary database is discarded on exit, so the normal pilot cooldown cannot prevent repeated manual self-tests. Verify any uncertain result in Twilio before running it again.
+
+If the custom script is rejected, you can separately run `python scripts/demo_voice.py --call-my-number --trial-template` to test with [Twilio's hosted speech sample](https://www.twilio.com/docs/usage/trials/try-out-voice). This is one additional potentially billable call. It tests the route to your phone using Twilio's sample audio. The custom delivery script still needs separate verification. The demo reports the HTTP status and a numeric provider error code or a general error category when available. No automatic retry occurs.
+
+### Hosted delivery instructions
+
+The project owner received a live English reminder using the Cloudflare Worker URL on this trial account. TwiML Bin creation was unavailable. Other accounts may have different [trial restrictions](https://www.twilio.com/docs/usage/trials/try-out-voice). The standard trial template remains available for a routing test.
+
+1. In the [Cloudflare Workers dashboard](https://developers.cloudflare.com/workers/get-started/dashboard/) create or edit your Worker. Deploy only [scripts/voice_worker.mjs](scripts/voice_worker.mjs). Keep the dashboard and private `.env` local. The Worker returns public, fixed XML and ignores request data. During a call Twilio sends the host call metadata, which can include phone numbers. Use only a host you control.
+2. Append `/voice` to your own [workers.dev URL](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/) and open it in a browser. Check that the XML matches `python scripts/demo_voice.py --print-twiml`. The root URL intentionally returns 404.
+3. Set `TWILIO_DEMO_TWIML_URL=https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/voice` in your private `.env` with the real lowercase URL. Keep `VOICE_ENABLED=false`. An existing Twilio Bin handler URL is also supported.
+4. Run `python scripts/demo_voice.py --twiml-url` to validate the URL format and build the request locally. This makes no network request and cannot confirm trial acceptance.
+5. The personal hosted demo uses `TWILIO_DEMO_TWIML_URL`. Only when ready for one potentially billable call to your own number, run `python scripts/demo_voice.py --twiml-url --call-my-number`. Avoid also clicking **Start call** in the Console. Verify the spoken message.
+
+### Test the automatic no-reply sequence
+
+Keep `VOICE_ENABLED=false`. Set `TWILIO_VOICE_URL` to the same Worker base ending in `/voice`. The automatic workflow uses this separate setting. It never uses a personal demo Bin. Leaving the setting empty retains inline TwiML for providers that accept it.
+
+| Language | Script option | Worker route |
+|---|---|---|
+| English | `--language en` | `/voice` |
+| Hindi | `--language hi` | `/voice/hi` |
+| Hinglish | `--language hinglish` | `/voice/hinglish` |
+| Tamil | `--language ta` | `/voice/ta` |
+
+- `python scripts/demo_voice.py --check-worker` checks GET and POST for every language. It sends no shipment details or credentials and never dials. The fixed XML must match the local prompts. Update both the Python prompts and Worker together.
+- `python scripts/demo_voice.py --automatic --language hi` runs an isolated simulation. It creates a synthetic shipment, waits for the chat reminder deadline, runs the normal reminder scheduler and simulates Twilio and TMS responses in a temporary database.
+- **Live personal test, one potentially billable call** — add `--call-my-number` to the automatic command only when ready. The test requires a single opted-in number, uses the 10:00–23:00 IST demo window, a one-second reply deadline and a two-second voice delay. It checks the live script, uses the same three fields as the hosted English demo (`From`, `To`, `Url`) and polls Twilio. The temporary test does not add shipments or calls to the operations dashboard. The customer worker retains its timeout, duration limit and recording settings. Verify provider support for those fields before enabling it.
+
+### Enable the pilot worker
+
+Only enable real calls when you have permission to contact the listed recipients. Keep the private credentials above, set `VOICE_CONSENTED_NUMBERS` to a comma-separated list of opted-in Indian mobile numbers, set `VOICE_ENABLED=true` and restart. There is no wildcard. Remove consent by removing the number and restarting. Live dispatch needs access to the original TMS tenant to recheck the open NDR and phone number.
+
+- With calling disabled or the number outside the list, one chat reminder still leads to operator handoff. Previously handed-off chats are never backfilled.
+- For eligible customers, `VOICE_DELAY_SECONDS` defaults to 3600 after that reminder. Calls outside the 10 am to 6 pm IST pilot window are scheduled for the next opening. Jobs more than an hour overdue expire.
+- A reply, STOP or takeover cancels a scheduled call. If a call is already ringing or in progress, the worker requests cancellation or termination when it can identify the call. It cannot recall an already played message.
+- The worker checks for an open shipment, an unchanged number and local opt-outs. It records an attempt before dialing, caps calls at one per conversation and one per number in 24 hours across the database, and never automatically redials. If verification fails, the case goes to an operator.
+- When a Worker is configured, the app checks the exact language script before dialing. An unreachable or mismatched route sends the shipment to the team queue without dialing.
+- In the NDR queue, **Calls** filters shipments with voice activity, including scheduled jobs. **Filters** lets operators select a specific call status. **Delivery details → Voice reminder** shows the language, schedule, attempt, outcome time and any sanitized rejection details. The timeline records status changes. Counts describe the latest state per job, not billable minutes.
+- The server polls the provider for up to five minutes. A completed call does not establish who answered, resolve the conversation or count as a delivery. With no chat reply the case goes to an operator. Unknown outcomes require review. Never put credentials or consent lists in source control.
+
+## Verification
+
+- `python -m unittest discover -s tests -v` runs the local unit and HTTP tests with temporary databases.
+- Save the [pilot release ZIP](https://github.com/neeraj0786/aiopen-r2-datasets/releases/tag/dellivery-v1) as `data/dellivery_pack_v1.zip`. Run `python scripts/evaluate.py --dataset data/dellivery_pack_v1.zip` to test the sample conversations with a fake TMS and a fixed reference date of 22 December 2026 in India. The language check uses the first response and a script/vocabulary heuristic. Intent is inferred from expected actions for cases with replies. The harness checks exact dates and slots or corrected address fields where applicable. Serviceability is simulated.
+- `python scripts/check_dashboard.py` runs the built console in locally installed headless Chrome with synthetic shipments, a simulated clipboard and simulated sharing. Set `CHROME_BIN` if Chrome is installed in a different location.
+- `python scripts/verify_sandbox.py --isolated-tenant` creates a fresh hosted sandbox tenant, starts the evaluation API against a temporary database, creates five NDRs and verifies the resulting TMS states. It also checks repeated booking and STOP messages. Omitting the flag writes test records to the configured sandbox tenant.
+
+## Deployment
+
+### Docker Compose
+
+Use a fresh copy of `.env.example` as `.env` with a private operations token. Leave service keys blank for evaluator-only testing. Compose loads the local `.env`, including any configured polling and voice settings. From the project root run the following commands.
+
+```sh
+docker compose config --quiet
+docker compose up --build --wait
+python scripts/check_release.py http://127.0.0.1:8000
+docker compose ps
+docker compose down
+```
+
+The container serves the UI and API on one port. Set `RESCUE_PORT` to change the loopback port. Named volumes retain SQLite and logs when the service is recreated.
+
+### Public evaluator on Render
+
+Create a Blueprint using [render.yaml](render.yaml) from this repository on branch `main`. Review the free plan before applying. The service uses one instance, the host-provided port and a generated private `OPS_API_TOKEN`. The Render environment settings hold that token. Keep the local `.env` private. The public evaluator reads its TMS key from the start request. Polling, paid language models and voice calls are disabled in this profile. The operations dashboard starts empty.
+
+Run `python scripts/check_release.py https://YOUR-SERVICE.onrender.com` to verify health, the console, protected operations and both evaluator routes. Add `--sandbox` only for a trusted deployment. It creates a new sandbox tenant and synthetic shipment, tests the two evaluator POSTs, replays STOP and reads back the TMS opt-out. Disable `EVAL_ENABLED` after evaluation.
+
+Free hosting uses ephemeral storage. Expect conversation state to be lost on restart or spin-down. Keep one process and use durable storage before operating a real pilot. See [Render free service limitations](https://render.com/docs/free).
+
+## Known limits
+
+- Use one service tenant per operations database. Evaluator credentials must be supplied again after restart. Historical rows from before the database split stay in place.
+- Pincode serviceability is checked through TMS before address writes; the app fails closed if the response does not explicitly confirm it.
+- Scheduled delivery is counted as a resolved conversation, not a rescued delivery. Rescued rate is based on shipments whose TMS status is delivered.
+- The built-in channel is a WhatsApp-style web chat. No external WhatsApp account is configured. The optional Twilio voice worker is disabled by default.
+- The reminder worker is one process-local thread. Use a durable scheduled worker for a multi-instance deployment.
+- The current backend uses Python's standard library and SQLite; it does not yet include FastAPI, SQLAlchemy, Alembic, or a PostgreSQL adapter. SQLite data is not encrypted at rest.
