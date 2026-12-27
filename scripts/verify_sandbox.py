@@ -21,7 +21,7 @@ def post(url, body):
 
 def verify():
     with tempfile.TemporaryDirectory() as folder:
-        os.environ.update(DATABASE_PATH=str(Path(folder) / "check.sqlite3"), EVAL_ENABLED="true",
+        os.environ.update(DATABASE_URL="", DATABASE_PATH=str(Path(folder) / "check.sqlite3"), EVAL_ENABLED="true",
                           TMS_BASE_URL=SANDBOX, NDR_POLL_INTERVAL_SECONDS="0", LLM_API_KEY="")
         from app import main
         key = "" if "--isolated-tenant" in sys.argv else main.settings.tms_api_key
