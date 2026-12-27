@@ -2,7 +2,7 @@
 
 [Open the live app](https://dellivery-ndr-rescue-03ox.onrender.com/) · [Check service health](https://dellivery-ndr-rescue-03ox.onrender.com/api/health) · [Evaluator API](#evaluation-api)
 
-A multilingual failed-delivery recovery service and operations console. The Python backend uses SQLite and the standard library. The Python process also serves the compiled React and TypeScript console.
+A multilingual failed-delivery recovery service and operations console. The Python backend supports PostgreSQL for persistent operations and SQLite for local use. The Python process also serves the compiled React and TypeScript console.
 
 [Discovery note](docs/discovery.md) · [TMS contract](docs/tms_contract.md) · [Verification](docs/verification.md) · [Compose checks](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/workflows/compose.yml)
 
@@ -11,6 +11,19 @@ A multilingual failed-delivery recovery service and operations console. The Pyth
 With the console built and `.env` configured, run `python -m app.main` from the project root and open [the console](http://127.0.0.1:8000). Use Python 3.10 or newer. After editing settings, restart the process. The app loads `.env` automatically and gives existing shell variables priority. Check [health](http://127.0.0.1:8000/api/health) for `eval_enabled`.
 
 On a fresh checkout, copy the template once with `Copy-Item .env.example .env`. Build the frontend with `npm.cmd ci` and `npm.cmd run build` from `frontend`. Skip dependency installation if the existing dependencies are already installed. For development, run `npm.cmd run dev` in that folder with the Python server in a second terminal.
+
+### Persistent operations storage
+
+Leave `DATABASE_URL` empty for local SQLite. To use PostgreSQL, install the driver with `python -m pip install -r requirements.txt`. The Docker image includes it.
+
+1. Use a dedicated PostgreSQL database for one TMS tenant. For Neon, select **Connect** and copy the pooled PostgreSQL URI with TLS enabled. The role needs permission to create the `ndr_ops` schema and its tables.
+2. Store the URI as `DATABASE_URL` in the service's private environment settings. Keep the password out of Git, chat, browser URLs and logs. Deploy the image containing the adapter. For local PostgreSQL development use a separate database and put the URI in your private `.env`.
+3. Check `/api/health` for `"storage": "postgresql"`. The service creates its tables on startup. Startup fails if the configured database cannot initialize. A failed database health check returns HTTP 503.
+4. With TMS polling enabled, the first sync imports the current NDR queue. Subsequent starts reuse the stored conversations and event history. Switching databases does not copy old SQLite chats or historical events. Back up any existing database you need before switching.
+
+The six operations tables store shipments, conversations, messages, events, voice jobs and TMS write history. Evaluator sessions stay in separate SQLite databases. The database URL is excluded from the evaluator configuration. Keep one running application instance for the in-process schedulers.
+
+For PostgreSQL integration tests, set `TEST_POSTGRES_URL` to a loopback PostgreSQL URI for a test role with permission to create databases. Run `python -m unittest discover -s tests -p test_api.py -v` with Python 3.12. The tests create and drop their own randomly named database. The default suite uses temporary SQLite databases.
 
 ### Sign in to operations
 
@@ -60,6 +73,7 @@ If you need a new tenant, the following PowerShell commands create one and set i
 $tenant = Invoke-RestMethod -Method Post -Uri 'https://d2fx6o52qv8n2b.cloudfront.net/v1/sandbox/tenants' -ContentType 'application/json' -Body '{"name":"NDR Rescue pilot"}'
 $env:TMS_API_KEY = $tenant.api_key
 $env:DATABASE_PATH = "./data/new-tenant.sqlite3"
+$env:DATABASE_URL = ""
 python -m app.main
 ```
 
@@ -117,7 +131,8 @@ The sandbox contract is recorded in `data/tms-openapi.txt`. The adapter uses bea
 |---|---|
 | LOG_FILE | Server log path, defaults to `./logs/dellivery.log` |
 | LOG_LEVEL | Minimum severity, defaults to `INFO`. Use `WARNING` for warnings and errors only. |
-| DATABASE_PATH | SQLite file path; use a managed PostgreSQL adapter for a multi-worker production rollout |
+| DATABASE_PATH | Local SQLite file path and base path for isolated evaluator databases |
+| DATABASE_URL | Optional private PostgreSQL URI for operations, with TLS for remote hosts |
 | EVAL_ENABLED | Enables the exact evaluation routes |
 | OPS_API_TOKEN | Required for all operations APIs and dashboard sign-in |
 | PUBLIC_CHAT_BASE_URL | Optional HTTPS origin serving the same customer chats |
@@ -224,7 +239,7 @@ Create a Blueprint using [render.yaml](render.yaml) from this repository on bran
 
 Run `python scripts/check_release.py https://YOUR-SERVICE.onrender.com` to verify health, the console, protected operations and both evaluator routes. Add `--sandbox` only for a trusted deployment. It creates a new sandbox tenant and synthetic shipment, tests the two evaluator POSTs, replays STOP and reads back the TMS opt-out. Disable `EVAL_ENABLED` after evaluation.
 
-Free hosting uses ephemeral storage. Expect conversation state to be lost on restart or spin-down. Keep one process and use durable storage before operating a real pilot. See [Render free service limitations](https://render.com/docs/free).
+The free Render filesystem is temporary. Use [persistent operations storage](#persistent-operations-storage) to retain operations history across deployments. Evaluator SQLite files and local log files can still disappear on restart or spin-down. See [Render free service limitations](https://render.com/docs/free).
 
 ## Known limits
 
@@ -233,4 +248,4 @@ Free hosting uses ephemeral storage. Expect conversation state to be lost on res
 - Scheduled delivery is counted as a resolved conversation, not a rescued delivery. Rescued rate is based on shipments whose TMS status is delivered.
 - The built-in channel is a WhatsApp-style web chat. No external WhatsApp account is configured. The optional Twilio voice worker is disabled by default.
 - The reminder worker is one process-local thread. Use a durable scheduled worker for a multi-instance deployment.
-- The current backend uses Python's standard library and SQLite; it does not yet include FastAPI, SQLAlchemy, Alembic, or a PostgreSQL adapter. SQLite data is not encrypted at rest.
+- Local SQLite files are unencrypted. Protect database credentials and restrict access to the storage location.
