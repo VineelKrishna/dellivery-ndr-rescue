@@ -1,6 +1,7 @@
-from dataclasses import dataclass, field
+import hmac
 import json
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.voice import VoiceConfig
@@ -49,6 +50,7 @@ class Settings:
     database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", "").strip(), repr=False)
     eval_enabled: bool = _bool("EVAL_ENABLED", False)
     ops_api_token: str = field(default_factory=lambda: os.getenv("OPS_API_TOKEN", "").strip(), repr=False)
+    reviewer_api_token: str = field(default_factory=lambda: os.getenv("REVIEWER_API_TOKEN", "").strip(), repr=False)
     public_chat_base_url: str = os.getenv("PUBLIC_CHAT_BASE_URL", "").strip().rstrip("/")
     tms_base_url: str = os.getenv("TMS_BASE_URL", "https://d2fx6o52qv8n2b.cloudfront.net").rstrip("/")
     tms_api_key: str = os.getenv("TMS_API_KEY", "")
@@ -74,6 +76,11 @@ class Settings:
     llm_model: str = os.getenv("LLM_MODEL", "")
     reminder_after_seconds: int = max(1, int(os.getenv("REMINDER_AFTER_SECONDS", "86400")))
     ndr_poll_interval_seconds: int = max(0, int(os.getenv("NDR_POLL_INTERVAL_SECONDS", "300")))
+
+    def __post_init__(self):
+        if (self.ops_api_token and self.reviewer_api_token
+                and hmac.compare_digest(self.ops_api_token.encode(), self.reviewer_api_token.encode())):
+            raise ValueError("OPS_API_TOKEN and REVIEWER_API_TOKEN must be different")
 
 
 settings = Settings()
