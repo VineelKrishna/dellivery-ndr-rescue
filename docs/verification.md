@@ -113,6 +113,14 @@ Render started with Neon PostgreSQL in Singapore. The health endpoint reported `
 
 After importing all 2,000 shipments, the service was restarted. Render logged a second PostgreSQL startup and the dashboard still showed 2,000 shipments. The release checks passed again. The browser session reset during the private chat link comparison, so exact conversation identity across restarts was verified locally only.
 
+## Reviewer and availability checks on 27 December 2026
+
+The live reviewer sandbox accepted a human takeover, an operator message and a customer reply. Automation paused during takeover and resumed when requested. Scheduling a delivery increased resolved shipments from two to three. The simulated TMS then confirmed a second delivery and imported two new cases. The displayed rescue rate changed from 25% to 33.3% and the illustrative cost per delivery fell from ₹8 to ₹4. Repeating the sync preserved both counts. Reset restored the four original cases.
+
+The [release checker and application tests](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/52099301959) passed on GitHub, including Docker Compose and PostgreSQL checks. Render returned healthy storage, rejected anonymous operations requests and handled the evaluator probes. Automatic calls remained disabled. Operations spend was unset, so the sandbox demonstration does not establish an actual pilot cost.
+
+The [manual GitHub monitor run](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/52097356953) succeeded. No automatic run appeared in the first three hours. One later request took 17.64 seconds to receive its first response. The full check then passed. A separate Cloudflare schedule was added for the public liveness route. The Worker rejects visitor-triggered probes. Local tests cover failures and the January 31 deadline.
+
 ## Limits
 
 The sample pack is public test data. Its language check is heuristic and intent is inferred from the expected action. These checks do not establish accuracy on unseen cases, actual payment completion, or pilot RTO reduction. Live voice checks were limited to personal demos. Gemini verification covered one synthetic message locally and one on Render. External customer messaging and submission to a competition portal were outside this verification. The pilot separates operations storage from per-key evaluation databases and keeps evaluator credentials in memory. Use the original service key with the existing operations database. See the [setup instructions](../README.md).

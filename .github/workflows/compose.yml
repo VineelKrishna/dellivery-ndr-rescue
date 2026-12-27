@@ -43,6 +43,8 @@ jobs:
           python-version: "3.12"
       - name: Run offline tests
         run: python -m unittest discover -s tests
+      - name: Test the Cloudflare monitor without network requests
+        run: node --test tests/availability_worker.test.mjs
       - name: Prepare isolated configuration
         run: |
           cp .env.example .env
