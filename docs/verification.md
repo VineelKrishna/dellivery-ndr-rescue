@@ -36,7 +36,7 @@ The frontend production build and all 61 Python tests passed. Visual testing use
 | Chrome on Windows | Reviewed the desktop queue and tested 320, 390 and 768 pixel wide browser frames. Opened filters, selected a shipment, switched between chat and details, returned to the queue and checked that the takeover notice disappeared. Sent a long demo message and checked wrapping and automatic refresh. |
 | Brave on Windows | Expanded the compact overview, resized to desktop width, verified the reply box and timeline control were visible, resumed AI handling, checked that the notice disappeared and opened the customer chat. |
 
-Both browsers use Chromium. No physical phone was connected. On an Android phone and an iPhone, the remaining checks are to open a demo shipment, switch between chat and details, rotate the screen and type with the on-screen keyboard open. Check that the newest reply and send button stay visible, that older messages remain readable during refresh and that the queue retains its filters when returning from a shipment.
+Both browsers use Chromium. This round covered desktop browsers. The project owner later tested the deployed app on a physical phone.
 
 ## Live personal voice demo, 25 December 2026
 
@@ -67,8 +67,13 @@ This confirms call delivery for the Hindi demo. Spoken Hindi content has not bee
 
 ## Physical test preparation on 26 December 2026
 
-- The deployed Tamil and Hinglish scripts matched the expected XML over GET and POST. The two offline scheduler previews completed. No live calls were placed in this round. Spoken language, intelligibility and the closing opt-out instructions still need a listener.
+- The deployed Tamil and Hinglish scripts matched the expected XML over GET and POST. Both offline scheduler previews completed. These checks cover the scripts and scheduling only.
 - The temporary phone preview passed a local invitation check, filtered queue lookup, shipment lookup, customer reply and simulated reschedule. Headless Chrome displayed the test sign-in form. These are computer-only checks. Use the [physical phone procedure](../README.md#physical-phone-test) to verify touch controls, rotation and the on-screen keyboard.
+
+## Mobile and voice sign-off on 27 December 2026
+
+- **Physical phone test passed.** The project owner tested the deployed app on a phone and reported no issues.
+- **Tamil and Hinglish live calls skipped.** The project owner waived these tests. Live audio quality remains unverified.
 
 ## Public release checks on 26 December 2026
 
@@ -84,8 +89,30 @@ The deployed service returned HTTP 200 for health with evaluation enabled. Unaut
 | Tamil confirmation | Confirmed return to origin |
 | STOP | Persisted opt-out and suppressed the duplicate reply |
 
-The public customer chat endpoint returned HTTP 404 for the four multilingual evaluation conversations. This release uses a single free Render instance with temporary storage. The deployment excludes the private operations database and has no service TMS key, Gemini key or voice credentials.
+The public customer chat endpoint returned HTTP 404 for the four multilingual evaluation conversations. The initial deployment excluded the private operations database and had no service TMS key, Gemini key or voice credentials.
+
+## Render verification on 27 December 2026
+
+The Gemini deployment used the TMS sandbox and Gemini 3.1 Flash Lite with voice calling disabled. At that point the service stored conversations on Render's temporary filesystem.
+
+After deployment, health, frontend, operations authentication and evaluator route checks passed. One synthetic message in a separate evaluator tenant asked to postpone delivery. The rules alone returned a generic menu in an offline comparison. The deployed agent asked for a delivery window, matching the Gemini follow-up for rescheduling. No customer was contacted.
+
+## Docker deployment on 27 December 2026
+
+- [x] Verify Docker deployment.
+
+The [Linux Docker Compose job](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/52048017615/job/160932129056) passed for `main` at `1c5dd23`. It validated the Compose configuration, built and started the container, checked writable SQLite and log files, restarted the service and repeated the release checks. Docker was unavailable on the local Windows machine.
+
+The deployed Render service passed a fresh HTTPS check for PostgreSQL health, the HTML page, compiled JavaScript and CSS, protected operations access and evaluator route handling. The check sent no customer messages or calls.
+
+## PostgreSQL checks on 27 December 2026
+
+Revision `1c5dd23` added PostgreSQL operations storage. All 84 SQLite suite tests and 12 additional PostgreSQL API checks passed locally. Two independent HTTP server processes read the same 2,000 synthetic shipments, conversation ID, operator message and human takeover state from PostgreSQL 17. The [CI checks](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/52048017615) passed for PostgreSQL and Docker Compose.
+
+Render started with Neon PostgreSQL in Singapore. The health endpoint reported `postgresql`. The console, operations access control and evaluator routes passed the release checks. Sandbox polling repopulates current shipments. Earlier temporary SQLite conversations were not migrated. Evaluator data and file logs still use local storage.
+
+After importing all 2,000 shipments, the service was restarted. Render logged a second PostgreSQL startup and the dashboard still showed 2,000 shipments. The release checks passed again. The browser session reset during the private chat link comparison, so exact conversation identity across restarts was verified locally only.
 
 ## Limits
 
-The sample pack is public test data. Its language check is heuristic and intent is inferred from the expected action. These checks do not establish accuracy on unseen cases, actual payment completion, or pilot RTO reduction. Live voice checks were limited to personal demos. The live Gemini check covered one synthetic message. External customer messaging and submission to a competition portal were outside this verification. The pilot separates operations storage from per-key evaluation databases and keeps evaluator credentials in memory. Use the original service key with the existing operations database. See the [setup instructions](../README.md).
+The sample pack is public test data. Its language check is heuristic and intent is inferred from the expected action. These checks do not establish accuracy on unseen cases, actual payment completion, or pilot RTO reduction. Live voice checks were limited to personal demos. Gemini verification covered one synthetic message locally and one on Render. External customer messaging and submission to a competition portal were outside this verification. The pilot separates operations storage from per-key evaluation databases and keeps evaluator credentials in memory. Use the original service key with the existing operations database. See the [setup instructions](../README.md).
