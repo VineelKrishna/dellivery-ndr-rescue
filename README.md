@@ -4,7 +4,7 @@
 
 A multilingual failed-delivery recovery service and operations console. The Python backend supports PostgreSQL for persistent operations and SQLite for local use. The Python process also serves the compiled React and TypeScript console.
 
-[Discovery note](docs/discovery.md) · [TMS contract](docs/tms_contract.md) · [Verification](docs/verification.md) · [Compose checks](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/workflows/compose.yml)
+[Discovery note](docs/discovery.md) · [TMS contract](docs/tms_contract.md) · [AI usage log](#ai-usage-log) · [Verification](docs/verification.md) · [Compose checks](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/workflows/compose.yml)
 
 ## Start locally
 
@@ -212,6 +212,23 @@ Only enable real calls when you have permission to contact the listed recipients
 - When a Worker is configured, the app checks the exact language script before dialing. An unreachable or mismatched route sends the shipment to the team queue without dialing.
 - In the NDR queue, **Calls** filters shipments with voice activity, including scheduled jobs. **Filters** lets operators select a specific call status. **Delivery details → Voice reminder** shows the language, schedule, attempt, outcome time and any sanitized rejection details. The timeline records status changes. Counts describe the latest state per job, not billable minutes.
 - The server polls the provider for up to five minutes. A completed call does not establish who answered, resolve the conversation or count as a delivery. With no chat reply the case goes to an operator. Unknown outcomes require review. Never put credentials or consent lists in source control.
+
+## AI usage log
+
+The project owner used OpenAI Codex to review the brief, write and debug code, run checks, and draft documentation. The entries below summarize the work by date and the checks behind it.
+
+| Date (December 2026) | Codex contribution | Verification and human input |
+|---|---|---|
+| 22 | Reviewed the supplied TMS contract, implemented multilingual delivery flows and added checks for ambiguous requests and duplicate bookings. | The owner supplied the pilot data and sandbox documentation. The offline harness passed all 300 sample cases with a simulated TMS. Five separate sandbox shipments covered re-attempt, address correction, prepaid request, return and STOP. |
+| 23–25 | Added the Twilio reminder worker, investigated rejected calls and prepared hosted voice instructions. | The owner deployed the Cloudflare Worker and confirmed hearing the English delivery reminder. Tamil and Hinglish checks covered scripts and simulations only. |
+| 26 | Separated evaluator sessions from operations, fixed repeat delivery failures and updated the dashboard and Gemini routing. | Tests checked that two evaluator keys and an operator could use the same AWB independently. Browser checks covered sign-in, refresh and chat links at four screen widths. |
+| 27 | Added PostgreSQL storage, a read-only reviewer demo and the [architecture document](ARCHITECTURE.md). | The owner confirmed the mobile interface worked. The local suite passed 84 tests. A separate local check confirmed that reviewers saw only four sample shipments and could not sync the TMS. |
+
+### Gemini in the running app
+
+Gemini 3.1 Flash Lite classified eligible delivery requests using selected delivery words and fixed language and conversation labels. In a local check, Gemini and the rules agreed on a synthetic rescheduling request. On Render, a synthetic postponement request prompted a question about the delivery window. These two checks do not establish accuracy on unseen messages.
+
+A model suggestion alone can trigger a follow-up question. The application enforces consent, validates the requested change and controls all TMS writes. Local rules continue when Gemini is unavailable. See [Gemini and local validation](#gemini-and-local-validation) and the [verification notes](docs/verification.md).
 
 ## Verification
 
