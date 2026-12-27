@@ -54,6 +54,7 @@ type PublicConversation = {
   messages: Message[];
   shipment: { awb: string; ndr_reason: string };
 };
+type AccessRole = 'operator' | 'reviewer';
 
 const emptyMetrics: Metrics = {
   total_ndr_shipments: 0, customers_contacted: 0, resolved_shipments: 0,
@@ -93,6 +94,7 @@ function useChatScroll(messages: Message[], ownRole: string) {
 
 function App() {
   const [token, setToken] = useState('');
+  const [role, setRole] = useState<AccessRole>('operator');
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
 
@@ -102,7 +104,7 @@ function App() {
     const form = event.currentTarget;
     const value = String(new FormData(form).get('token') || '').trim();
     form.reset();
-    if (!value) return setError('Enter your operations token.');
+    if (!value) return setError('Enter an access token.');
     setChecking(true);
     setError('');
     try {
@@ -111,11 +113,10 @@ function App() {
       });
       const session = await response.json();
       if (response.ok && session.authorized === true) {
+        setRole(session.role === 'reviewer' ? 'reviewer' : 'operator');
         setToken(value);
-      } else if (session.error === 'Operations API token is not configured') {
-        setError('The server needs an operations token. Contact the administrator.');
       } else {
-        setError('Sign-in failed. Check your operations token.');
+        setError('Sign-in failed. Check your access token.');
       }
     } catch {
       setError('Could not verify access. Check the server connection and try again.');
@@ -125,16 +126,16 @@ function App() {
   }
 
   // Keep the token and all shipment data in memory only. Unmount on sign-out.
-  if (token) return <Operations token={token} signOut={(expired = false) => {
+  if (token) return <Operations token={token} role={role} signOut={(expired = false) => {
     setToken('');
     setError(expired ? 'Your access is no longer valid. Sign in again.' : '');
   }} />;
   return <main className="access-page">
     <form className="access-card" onSubmit={signIn} autoComplete="off">
       <div className="access-brand"><span className="brand-mark" aria-hidden="true">◈</span>dellivery</div>
-      <h1>Operations sign-in</h1>
-      <p>Enter your operations token to open the NDR rescue console.</p>
-      <label htmlFor="ops-token">Operations token</label>
+      <h1>Dashboard sign-in</h1>
+      <p>Use the access token provided for your operations or reviewer account.</p>
+      <label htmlFor="ops-token">Access token</label>
       <input id="ops-token" name="token" type="password" autoComplete="off" autoCapitalize="none"
         spellCheck={false} required disabled={checking} />
       {error && <div role="alert">{error}</div>}
@@ -144,8 +145,8 @@ function App() {
   </main>;
 }
 
-function OperatorMenu({side, paused, toggle, signOut, updated}: {
-  side?: boolean; paused: boolean; toggle: () => void; signOut: () => void; updated: string;
+function OperatorMenu({side, paused, toggle, signOut, updated, role}: {
+  side?: boolean; paused: boolean; toggle: () => void; signOut: () => void; updated: string; role: AccessRole;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -173,10 +174,10 @@ function OperatorMenu({side, paused, toggle, signOut, updated}: {
   }, [open]);
   return <div ref={root} className={'operator-menu' + (side ? ' side-menu' : '')}>
     <button ref={trigger} className={side ? 'more' : 'avatar top-avatar'}
-      aria-expanded={open} aria-controls={id} aria-label={side ? 'More workspace options' : 'Operator options'}
-      onClick={() => setOpen(!open)}>{side ? '•••' : 'OP'}</button>
+      aria-expanded={open} aria-controls={id} aria-label={side ? 'More workspace options' : role === 'reviewer' ? 'Reviewer options' : 'Operator options'}
+      onClick={() => setOpen(!open)}>{side ? '•••' : role === 'reviewer' ? 'RV' : 'OP'}</button>
     {open && <div id={id} className="operator-options" role="group" aria-label="Operations session">
-      <strong>Operations</strong>
+      <strong>{role === 'reviewer' ? 'Reviewer access' : 'Operations'}</strong>
       <span>{updated ? 'Queue updated at ' + updated : 'Waiting for queue'}</span>
       <button onClick={() => { toggle(); setOpen(false); trigger.current?.focus(); }}>
         {paused ? 'Resume auto-refresh' : 'Pause auto-refresh'}
@@ -186,7 +187,8 @@ function OperatorMenu({side, paused, toggle, signOut, updated}: {
   </div>;
 }
 
-function Operations({token, signOut}: {token: string; signOut: (expired?: boolean) => void}) {
+function Operations({token, role, signOut}: {token: string; role: AccessRole; signOut: (expired?: boolean) => void}) {
+  const readOnly = role === 'reviewer';
   const [metrics, setMetrics] = useState(emptyMetrics);
   const [shipments, setShipments] = useState<Shipment[]>([]);
   const [selected, setSelected] = useState<string>('');
@@ -272,7 +274,7 @@ function Operations({token, signOut}: {token: string; signOut: (expired?: boolea
     }
   }
 
-  const menu = { paused, updated, signOut: () => signOut(), toggle: () => {
+  const menu = { paused, updated, role, signOut: () => signOut(), toggle: () => {
     setPaused(!paused);
     setToast({ text: paused ? 'Auto-refresh resumed' : 'Auto-refresh paused for this tab' });
   }};
@@ -412,8 +414,8 @@ function Operations({token, signOut}: {token: string; signOut: (expired?: boolea
         <div className="sidebar-bottom">
           <div className="side-status"><span className="live-dot" /> {metrics.pending_conversations} pending</div>
           <div className="operator">
-            <div className="avatar">OP</div>
-            <div><strong>Operations</strong><small>Rescue desk</small></div>
+            <div className="avatar">{readOnly ? 'RV' : 'OP'}</div>
+            <div><strong>{readOnly ? 'Reviewer' : 'Operations'}</strong><small>{readOnly ? 'Read-only access' : 'Rescue desk'}</small></div>
             <OperatorMenu {...menu} side />
           </div>
         </div>
@@ -423,6 +425,7 @@ function Operations({token, signOut}: {token: string; signOut: (expired?: boolea
         <header className="topbar">
           <div className="breadcrumb"><span>Operations</span><b>/</b><strong>NDR rescue</strong></div>
           <div className="top-actions">
+            {readOnly && <span className="reviewer-badge">Synthetic reviewer demo · read only</span>}
             <span className="sync-state"><span className={'live-dot' + (paused || error ? ' inactive' : '')} /> {error ? "Check connection" : loading ? "Connecting" : paused ? "Paused" : "Auto-refresh"}</span>
             <OperatorMenu {...menu} />
           </div>
@@ -433,9 +436,9 @@ function Operations({token, signOut}: {token: string; signOut: (expired?: boolea
               <h1>Failed deliveries</h1>
               <p>Resolve NDRs before they become returns to origin.</p>
             </div>
-            <button className="primary-button" disabled={busy} onClick={() => void syncTms()}>
+            {!readOnly && <button className="primary-button" disabled={busy} onClick={() => void syncTms()}>
               <span className="button-icon">↻</span>{busy ? 'Working…' : 'Sync TMS'}
-            </button>
+            </button>}
           </div>
 
           <button className="overview-toggle" aria-expanded={overviewOpen} aria-controls="metrics" onClick={() => setOverviewOpen(!overviewOpen)}>
@@ -479,7 +482,7 @@ function Operations({token, signOut}: {token: string; signOut: (expired?: boolea
               <div className="filters">
                 <label className="search-box">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
-                  <input type="search" aria-label="Search AWB or customer" value={search} onChange={e => { resetSelection(); setSearch(e.target.value); }} placeholder="AWB or customer" />
+                  <input type="search" aria-label="Search AWB or customer" value={search} disabled={readOnly} onChange={e => { resetSelection(); setSearch(e.target.value); }} placeholder={readOnly ? 'Search disabled for reviewers' : 'AWB or customer'} />
                 </label>
                 <button className="outline-button" aria-expanded={filtersOpen} aria-controls="filter-fields" onClick={() => setFiltersOpen(!filtersOpen)}>
                   Filters{filterCount > 0 && ' (' + filterCount + ')'} {filtersOpen ? '−' : '+'}
@@ -531,13 +534,14 @@ function Operations({token, signOut}: {token: string; signOut: (expired?: boolea
                       {item.voice_status && <div className={'voice-label ' + voiceTone(item.voice_status)}>Call · {voiceLabel(item.voice_status)}</div>}
                       <div className="row-meta"><span>AWB {item.awb}</span><span>{item.pincode || 'Pincode unavailable'}</span></div>
                     </button>
-                  )) : search || reason || status || resolution || voice ? <div className="empty-state">{voice ? 'No matching voice calls' : 'No matching shipments'} <button className="outline-button" onClick={() => showQueue('')}>Clear filters</button></div> : <EmptyQueue onSync={() => void syncTms()} />}
+                  )) : search || reason || status || resolution || voice ? <div className="empty-state">{voice ? 'No matching voice calls' : 'No matching shipments'} <button className="outline-button" onClick={() => showQueue('')}>Clear filters</button></div> : readOnly ? <div className="empty-state"><h3>No shipments to preview</h3><p>The reviewer view will show queue data after an operator loads the dashboard.</p></div> : <EmptyQueue onSync={() => void syncTms()} />}
               </div>
             </div>
 
             <div className="conversation-panel">
               {detail ? <Conversation
                 detail={detail}
+                readOnly={readOnly}
                 draft={draft}
                 setDraft={setDraft}
                 onTakeover={() => void takeover()}
@@ -648,8 +652,8 @@ function ChatLink({id, origin, awb}: {id: string; origin?: string; awb: string})
   </>;
 }
 
-function Conversation({ detail, draft, setDraft, onTakeover, onResume, onSend, busy }: {
-  detail: Detail; draft: string; setDraft: (value: string) => void; onTakeover: () => void; onResume: () => void;
+function Conversation({ detail, readOnly, draft, setDraft, onTakeover, onResume, onSend, busy }: {
+  detail: Detail; readOnly: boolean; draft: string; setDraft: (value: string) => void; onTakeover: () => void; onResume: () => void;
   onSend: (event: FormEvent) => void; busy: boolean;
 }) {
   const conversation = detail.conversation;
@@ -663,8 +667,8 @@ function Conversation({ detail, draft, setDraft, onTakeover, onResume, onSend, b
       </div>
       {conversation && <div className="control-actions">
         <StatusPill value={conversation.status} />
-        <ChatLink key={conversation.id} id={conversation.id} origin={detail.chat_origin} awb={detail.shipment.awb} />
-        {!conversation.opted_out && !["resolved", "closed"].includes(conversation.status) && (conversation.human_owned
+        {!readOnly && <ChatLink key={conversation.id} id={conversation.id} origin={detail.chat_origin} awb={detail.shipment.awb} />}
+        {!readOnly && !conversation.opted_out && !["resolved", "closed"].includes(conversation.status) && (conversation.human_owned
           ? <button className="outline-button compact" disabled={busy} onClick={onResume}>Resume AI</button>
           : <button className="outline-button compact" disabled={busy} onClick={onTakeover}>Take over</button>)}
       </div>}
@@ -680,7 +684,7 @@ function Conversation({ detail, draft, setDraft, onTakeover, onResume, onSend, b
         </div>
       )) : <div className="empty-chat"><div>◌</div><h3>No conversation yet</h3><p>Start from the evaluation endpoint or sync an NDR from the TMS.</p></div>}
     </div>
-    {conversation?.human_owned && !conversation.opted_out && <form className="composer" onSubmit={onSend}>
+    {!readOnly && conversation?.human_owned && !conversation.opted_out && <form className="composer" onSubmit={onSend}>
       <input value={draft} onChange={e => setDraft(e.target.value)} aria-label="Reply to customer" placeholder="Write a reply…" />
       <button className="send-button" disabled={busy || !draft.trim()} aria-label="Send message">➤</button>
       <span className="composer-hint">You have control · AI paused</span>

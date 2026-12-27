@@ -27,9 +27,11 @@ For PostgreSQL integration tests, set `TEST_POSTGRES_URL` to a loopback PostgreS
 
 ### Sign in to operations
 
-Open the console, paste only the value after `OPS_API_TOKEN=` from the private `.env`, and select **Sign in**. For a fresh installation, generate your own value with `python -c "import secrets; print(secrets.token_urlsafe(32))"`, set it once in `.env` and restart the server. Keep this value private. Use **Sign out** to clear the console. Reloading the page also clears access.
+Open the console and enter the access token for your role. The operations token is the value after `OPS_API_TOKEN=` in the private `.env`. For a fresh installation, generate a unique value with `python -c "import secrets; print(secrets.token_urlsafe(32))"`, set it in `.env`, and restart the server. Keep it private. Use **Sign out** to clear the console. Reloading the page also clears access.
 
-Every operations read and write requires an `Authorization: Bearer <OPS_API_TOKEN>` header. A missing server token disables operations access, including in development. The customer chat link and evaluator routes work independently. Treat each conversation link as private.
+Every operations API request requires a bearer token. `OPS_API_TOKEN` grants full operations access. `REVIEWER_API_TOKEN` grants a separate read-only view and must have a different value. Leave it empty to disable reviewer access. Reviewer accounts see four built-in synthetic shipments, example conversations, and aggregate demo metrics. This view does not read operations records or call the TMS. Reviewers cannot sync data, take over conversations, send replies, resume AI, or copy customer chat links. Customer chat and evaluator routes work independently. Treat each customer conversation link as private.
+
+To enable reviewer access locally, set a separate value for `REVIEWER_API_TOKEN` in the private `.env`. For Render, add a new secret environment variable with that name and deploy the application. The Render Blueprint generates a separate reviewer token for new Blueprint services. Share the reviewer token with reviewers through a private channel. Never put either token in this repository or in a public demo page.
 
 ### Dashboard controls and customer links
 
@@ -134,7 +136,8 @@ The sandbox contract is recorded in `data/tms-openapi.txt`. The adapter uses bea
 | DATABASE_PATH | Local SQLite file path and base path for isolated evaluator databases |
 | DATABASE_URL | Optional private PostgreSQL URI for operations, with TLS for remote hosts |
 | EVAL_ENABLED | Enables the exact evaluation routes |
-| OPS_API_TOKEN | Required for all operations APIs and dashboard sign-in |
+| OPS_API_TOKEN | Required for full operator access to operations APIs |
+| REVIEWER_API_TOKEN | Optional separate access to the synthetic, read-only reviewer demo |
 | PUBLIC_CHAT_BASE_URL | Optional HTTPS origin serving the same customer chats |
 | TMS_BASE_URL | TMS sandbox or production API base URL |
 | TMS_API_KEY | Optional service-level key; evaluator key can be supplied at conversation start |
@@ -235,7 +238,7 @@ The container serves the UI and API on one port. Set `RESCUE_PORT` to change the
 
 ### Public evaluator on Render
 
-Create a Blueprint using [render.yaml](render.yaml) from this repository on branch `main`. Review the free plan before applying. The service uses one instance, the host-provided port and a generated private `OPS_API_TOKEN`. The Render environment settings hold that token. Keep the local `.env` private. The public evaluator reads its TMS key from the start request. Polling, paid language models and voice calls are disabled in this profile. The operations dashboard starts empty.
+Create a Blueprint using [render.yaml](render.yaml) from this repository on branch `main`. Review the free plan before applying. The service uses one instance, the host-provided port, and separate generated `OPS_API_TOKEN` and `REVIEWER_API_TOKEN` secrets. The Render environment settings hold both values. Keep the local `.env` private. Share only the reviewer token with reviewers. The public evaluator reads its TMS key from the start request. Polling, paid language models and voice calls are disabled in this profile. The operator dashboard starts empty, while reviewer access always shows the built-in synthetic demo.
 
 Run `python scripts/check_release.py https://YOUR-SERVICE.onrender.com` to verify health, the console, protected operations and both evaluator routes. Add `--sandbox` only for a trusted deployment. It creates a new sandbox tenant and synthetic shipment, tests the two evaluator POSTs, replays STOP and reads back the TMS opt-out. Disable `EVAL_ENABLED` after evaluation.
 
