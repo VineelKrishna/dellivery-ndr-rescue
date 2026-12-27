@@ -13,8 +13,11 @@ flowchart LR
     App[Python HTTP application]
     Agent[Conversation agent and policy rules]
     Model[Optional Gemini intent classifier]
-    Store[(Operations store)]
-    Eval[(Evaluator SQLite stores)]
+    Store[Operations store]
+    PG[(PostgreSQL)]
+    Local[(Operations SQLite)]
+    Eval[(Evaluator SQLite per tenant)]
+    Demo[Static demo records]
     Voice[Optional Twilio voice]
     Worker[Process-local background loops]
 
@@ -22,11 +25,15 @@ flowchart LR
     Browser -->|Protected operations API| App
     Reviewer -->|Read-only synthetic demo| App
     Customer -->|Private conversation link| App
+    Evaluator[Evaluator] -->|Evaluation API| App
     App --> Agent
     Agent -->|Eligible intent classification| Model
     Agent -->|Validated reads and writes| TMS
-    App --> Store
-    App --> Eval
+    App -->|Operations and customer chat| Store
+    Store -->|DATABASE_URL set| PG
+    Store -->|DATABASE_URL empty| Local
+    App -->|Evaluation sessions| Eval
+    App -->|Reviewer requests| Demo
     App -->|starts| Worker
     Worker -->|schedule reminders| Agent
     Worker -->|optional approved call| Voice
@@ -34,7 +41,20 @@ flowchart LR
 
 The application serves the built React console, customer chat, operations API, and evaluator API on one HTTP origin. `app/main.py` runs the HTTP server and starts the configured polling, reminder, and voice loops in the same process. TMS access is centralized in `app/tms.py`.
 
-The operations store uses PostgreSQL when `DATABASE_URL` is set. Otherwise it uses SQLite at `DATABASE_PATH`. The evaluator creates a separate SQLite file for each TMS base URL and supplied evaluator key. See [the TMS contract](docs/tms_contract.md) for routes and request schemas.
+## Storage and restart behavior
+
+The deployed Render service uses Neon PostgreSQL for operations and customer chat. [`Store`](app/store.py) selects one operations backend at startup. The evaluator and reviewer demo have separate data sources.
+
+| Workload | Data source | What survives a restart |
+| --- | --- | --- |
+| Operations and customer chat with `DATABASE_URL` set | PostgreSQL in the `ndr_ops` schema, using the [Psycopg adapter](app/postgres.py) | Shipments, chats, timelines, pending jobs and write history persist in the configured database across application redeploys. |
+| Operations and customer chat with `DATABASE_URL` empty | SQLite at `DATABASE_PATH` | History survives while the file is retained. Docker Compose mounts the `rescue_data` volume for this purpose. |
+| [Evaluation API](README.md#evaluation-api) with either backend | One SQLite file under `<DATABASE_PATH>.eval/` per TMS base URL and evaluator key | Session mappings and keys live in memory. After a restart, repeat the start request with the same AWB and key to reconnect if the file and incident still exist. Render can discard these files. |
+| Reviewer dashboard | Four [synthetic records](app/reviewer_demo.py) | The app recreates the read-only demo from code on startup. |
+
+If PostgreSQL initialization fails, startup stops. The service never switches to an empty SQLite database on a connection error. Once running, `GET /api/health` reports the operations backend in `storage` and returns HTTP 503 if the operations store is unavailable.
+
+Changing backends does not migrate history. A TMS sync imports current incidents but cannot reconstruct earlier chat messages or operator actions. See [persistent storage setup](README.md#persistent-operations-storage).
 
 ## Request and write flow
 
@@ -46,7 +66,7 @@ For customer messages, rules determine the conversation step and validate any re
 sequenceDiagram
     participant C as Customer
     participant A as Agent
-    participant S as Store
+    participant S as Conversation store
     participant T as TMS
 
     C->>A: Reply with a delivery request
@@ -71,9 +91,11 @@ sequenceDiagram
     end
 ```
 
-The evaluator endpoints follow the same conversation agent and TMS adapter. `POST /api/eval/conversations` first verifies the supplied key against the requested AWB, then creates or uses that key's local evaluator store. `POST /api/eval/conversations/{id}/messages` resolves the in-memory session to its evaluator tenant. Evaluator agents have polling and voice disabled and do not use operations storage.
+The evaluator uses the same agent logic and [TMS contract](docs/tms_contract.md). `POST /api/eval/conversations` verifies the supplied key against the requested AWB before opening the evaluator store. `POST /api/eval/conversations/{id}/messages` routes the message to that store through the in-memory session map. Evaluator agents have polling and voice disabled.
 
 ## Data model
+
+Both backends use the same six logical tables. The diagram shows flags as booleans. Both schemas store them as integers.
 
 ```mermaid
 erDiagram
@@ -143,7 +165,7 @@ erDiagram
         text updated_at
     }
     VOICE_CALLS {
-        text conversation_id PK
+        text conversation_id PK, FK
         text destination_ref
         text due_at
         text phase
@@ -169,9 +191,9 @@ SQLite enables foreign keys and WAL for file-backed databases. PostgreSQL uses a
 
 - Operations API routes require a bearer token. `OPS_API_TOKEN` grants operator access. A distinct `REVIEWER_API_TOKEN` grants read-only access to built-in synthetic shipments, conversations, and aggregate demo metrics. Reviewer requests do not read operations records or call the TMS. Reviewers cannot sync, write replies, take over or resume conversations, or retrieve customer chat links. If a token is unset, its access level is unavailable.
 - Customer chat links use unguessable conversation IDs as bearer access. Treat each link as private. Evaluator IDs are resolved through evaluator sessions and cannot be used with customer chat routes.
-- Evaluator requests authenticate to the TMS before local tenant allocation. The supplied TMS key is not written to the operations database. Evaluator tenant files and session mappings are local to the running application, so a process restart requires the evaluator to start the conversation again.
+- [`EvaluationRegistry`](app/main.py) clears the operations database URL and service TMS key from evaluator settings. Its file names use a digest of the TMS base URL and supplied key. Use a separate sandbox tenant for evaluation because sharing a TMS tenant can still affect the same remote shipments.
 - Request and application logs avoid message bodies, API keys, and shipment identifiers. Shipment and chat data remain sensitive information in the database.
-- STOP is recorded locally before attempting the TMS opt-out write. Old conversation links cannot change a newer incident. A repeated or ambiguous TMS write is reconciled against shipment state or sent for human review.
+- The agent records STOP in the conversation store before attempting the TMS opt-out write. STOP still applies across incidents. Other replies on old links cannot change a newer incident. A repeated or ambiguous TMS write is reconciled against shipment state or sent for human review.
 - The optional model receives masked, eligible intent text with limited workflow context. Rules still validate requests and control writes. If the model is missing, times out, or returns an unusable result, rule-based handling continues.
 - Voice calls are optional and disabled by default. When configured, voice is a reminder path and does not mark a shipment delivered.
 
@@ -187,4 +209,4 @@ SQLite enables foreign keys and WAL for file-backed databases. PostgreSQL uses a
 | SQLite by default and PostgreSQL for shared persistent storage | Supports local setup and a pooled deployment database through the same store interface. | Hosted SQLite needs a durable mounted file. The app's rate limiter and background loops are process-local. |
 | Separate evaluator SQLite files | Keeps evaluator data away from operations records and separates tenants by TMS URL and key digest. | Session routing is in memory, and evaluator files may be temporary on hosted services. The evaluator must open a session again after restart. |
 
-For setup, environment variables, and current feature status, see [README.md](README.md). The source of truth for schema and route configuration is `app/store.py`, `app/main.py`, `app/agent.py`, `app/tms.py`, and `app/reviewer_demo.py`.
+See the [README](README.md) for setup and feature status, the [implementation plan](docs/implementation_plan.md) for component responsibilities and the [TMS contract](docs/tms_contract.md) for external routes.
