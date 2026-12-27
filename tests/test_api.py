@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 
 
 _test_data = tempfile.TemporaryDirectory()
+os.environ["DATABASE_URL"] = ""
 os.environ["DATABASE_PATH"] = str(Path(_test_data.name) / "api.sqlite3")
 os.environ["EVAL_ENABLED"] = "true"
 os.environ["OPS_API_TOKEN"] = "test-ops-token"
@@ -29,6 +30,9 @@ from app import main as api  # noqa: E402
 class APIContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if os.environ.get("TEST_POSTGRES_URL"):
+            from postgres_fixture import postgres_operations
+            cls.enterClassContext(postgres_operations(api, os.environ["TEST_POSTGRES_URL"]))
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), api.Handler)
         cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -94,6 +98,8 @@ class APIContractTests(unittest.TestCase):
             self.assertEqual(first, start("eval-one"))
             tenant = api.evaluations.session(first)
             self.assertIsNone(tenant.settings.voice)
+            self.assertEqual("", tenant.settings.database_url)
+            self.assertEqual("sqlite", tenant.store.backend)
             self.assertNotIn("eval-one", str(tenant.store.path))
             self.assertEqual(1, len(tenant.store.list_messages(first)))
             self.assertIsNone(api.store.get_conversation(first))
@@ -208,6 +214,45 @@ class APIContractTests(unittest.TestCase):
         status, dashboard = self.request("/api/ops/dashboard")
         self.assertEqual(200, status)
         self.assertGreaterEqual(dashboard["total_ndr_shipments"], 1)
+
+    def test_backend_health_and_fail_closed(self):
+        expected = "postgresql" if os.environ.get("TEST_POSTGRES_URL") else "sqlite"
+        self.assertEqual(expected, self.request("/api/health")[1]["storage"])
+        with patch.object(api.store, "healthy", return_value=False):
+            self.assertEqual((503, {"status": "unavailable"}), self.request("/api/health"))
+        with self.assertRaises(ValueError):
+            api.Store(api.store.path, database_url="mysql://invalid")
+
+    def test_reopen_preserves_history_order_and_idempotency(self):
+        row = {"awb": "PERSIST", "customer_name": "Kiran", "attempt_no": 1, "ndr_reason": "Address Issue"}
+        cid, _, _ = api.agent.receive_ndr(row)
+        for text in ("one?", "दो", "மூன்று"):
+            api.store.add_message(cid, "customer", text)
+        api.store.begin_operation("test-persist", cid, row["awb"], "reschedule", {"slot": "evening"})
+        api.store.confirm_operation("test-persist", "reattempt_scheduled")
+        reopened = api.Store(api.store.path, database_url=api.settings.database_url)
+        self.addCleanup(reopened.close)
+        self.assertEqual(cid, reopened.latest("PERSIST")["id"])
+        self.assertEqual(1, reopened.list_shipments(query="kiran", reason="address")["total"])
+        self.assertIn("PERSIST", reopened.refresh_candidates())
+        self.assertIsNotNone(reopened.dashboard()["average_resolution_seconds"])
+        messages = reopened.list_messages(cid)
+        self.assertEqual(["one?", "दो", "மூன்று"], [r["text"] for r in messages[1:]])
+        self.assertNotIn("rowid", messages[0])
+        self.assertNotIn("rowid", reopened.latest("PERSIST"))
+        self.assertFalse(reopened.begin_operation("test-persist", cid, row["awb"], "reschedule", {})[1])
+        reopened.confirm_operation("test-persist", "reattempt_scheduled")
+        self.assertEqual(1, sum(e["kind"] == "conversation_resolved" for e in reopened.list_events("PERSIST")))
+
+    def test_independent_connections_serialize_incident_creation(self):
+        other = api.Store(api.store.path, database_url=api.settings.database_url)
+        self.addCleanup(other.close)
+        agents = (api.agent, api.Agent(other, api.client_for, api.settings))
+        event = {"awb": "CONCURRENT", "attempt_no": 1}
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results = list(workers.map(lambda a: a.receive_ndr(event), agents))
+        self.assertEqual(1, sum(created for _, _, created in results))
+        self.assertEqual(1, len({cid for cid, _, _ in results}))
 
     def test_voice_filter_and_details_are_operations_only(self):
         cid = self.create_conversation("API-VOICE")

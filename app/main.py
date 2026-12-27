@@ -19,14 +19,14 @@ from app.tms import TMSClient, TMSUnavailable, TMSRequestError
 
 
 logger = logging.getLogger("dellivery")
-store = Store(settings.database_path)
+store = Store(settings.database_path, database_url=settings.database_url)
 
 
 class EvaluationRegistry:
     """Route evaluator sessions only to the tenant that opened them."""
 
     def __init__(self, config):
-        self.config = replace(config, voice=None, tms_api_key="", ndr_poll_interval_seconds=0)
+        self.config = replace(config, voice=None, tms_api_key="", ndr_poll_interval_seconds=0, database_url="")
         self._tenants = {}
         self._sessions = {}
         self._lock = threading.Lock()
@@ -243,7 +243,10 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         try:
             if path == "/api/health":
-                return self._send(200, {"status": "ok", "eval_enabled": settings.eval_enabled})
+                if not store.healthy():
+                    return self._send(503, {"status": "unavailable"})
+                return self._send(200, {"status": "ok", "eval_enabled": settings.eval_enabled,
+                                        "storage": store.backend})
             if path.startswith("/api/ops/"):
                 self._ops_auth()
             if path == "/api/ops/session":
@@ -393,13 +396,15 @@ def main():
     logger.info({"event": "server_started", "host": host, "port": server.server_port, "eval_enabled": settings.eval_enabled})
     local_host = "127.0.0.1" if server.server_address[0] == "0.0.0.0" else host
     try:
-        print(f"Dellivery is running at http://{local_host}:{server.server_port}  (Ctrl+C to stop)", flush=True)
+        print(f"Dellivery is running at http://{local_host}:{server.server_port}  "
+              f"(storage: {store.backend}, Ctrl+C to stop)", flush=True)
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         _stop.set()
         server.server_close()
+        store.close()
 
 
 if __name__ == "__main__":

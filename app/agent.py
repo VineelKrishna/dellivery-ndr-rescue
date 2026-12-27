@@ -354,7 +354,7 @@ class Agent:
         """Open one thread per failure, preserving history and ignoring replays."""
         awb = shipment["awb"]
         source = incident_id(shipment)
-        with self.store.guard(awb), self.store.incident_transaction():
+        with self.store.guard(awb), self.store.incident_transaction(awb):
             previous = self.store.latest(awb)
             if previous:
                 saved = self.store.get_shipment(awb)
