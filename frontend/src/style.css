@@ -48,6 +48,8 @@ input::placeholder { color: #62718a; }
 .access-card [role=alert] { color: #9c2525; }
 .access-card button { min-height: 46px; margin-top: 4px; font-size: 16px; }
 .access-card small { text-align: center; }
+.demo-entry { display: grid; gap: 8px; margin-top: 6px; padding-top: 18px; border-top: 1px solid var(--line); }
+.demo-entry a { display: grid; place-items: center; min-height: 46px; text-decoration: none; color: var(--blue); font-weight: 600; }
 
 /* Operations workspace */
 .app-shell { display: flex; min-height: 100vh; min-height: 100dvh; }
@@ -102,6 +104,7 @@ input::placeholder { color: #62718a; }
 .topbar { background: #fff; border-bottom: 1px solid var(--line); min-height: 52px; padding: 0 20px; }
 .breadcrumb span, .breadcrumb b, .sync-state, .page-heading p { color: var(--muted); }
 .top-actions { gap: 16px; font-size: 13px; }
+.page-heading:has(.reviewer-badge) { flex-wrap: wrap; gap: 6px; }
 .reviewer-badge { padding: 5px 9px; color: #68440b; background: #fff3d8; border: 1px solid #f0d79f; border-radius: 999px; font-size: 12px; font-weight: 700; }
 .page-content { margin: 0 auto; width: min(100%, 1720px); flex: 1; display: flex; flex-direction: column; gap: 14px; padding: 16px 20px; }
 .page-heading p { margin-top: 3px; }
