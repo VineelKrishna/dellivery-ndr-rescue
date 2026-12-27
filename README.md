@@ -4,7 +4,23 @@
 
 A multilingual failed-delivery recovery service and operations console. The Python backend supports PostgreSQL for persistent operations and SQLite for local use. The Python process also serves the compiled React and TypeScript console.
 
-[Discovery note](docs/discovery.md) · [TMS contract](docs/tms_contract.md) · [AI usage log](#ai-usage-log) · [Verification](docs/verification.md) · [Compose checks](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/workflows/compose.yml)
+[Feature status](#feature-status) · [Discovery note](docs/discovery.md) · [TMS contract](docs/tms_contract.md) · [AI usage log](#ai-usage-log) · [Verification](docs/verification.md) · [Compose checks](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/workflows/compose.yml)
+
+## Feature status
+
+| Category | Requirement | Status | What reviewers can check |
+|---|---|---|---|
+| Mandatory | M1 · Discovery | Complete | The [discovery note](docs/discovery.md) covers users, the manual workflow, success metrics, scope and risks. |
+| Mandatory | M2 · TMS integration | Implemented | The [TMS client](app/tms.py) handles pagination, rate limits, retries and backoff. Idempotency keys and shipment checks prevent duplicate bookings after lost responses. |
+| Mandatory | M3 · Conversation agent | Implemented | The [agent](app/agent.py) starts chats by failure reason in the customer's language, confirms slots, address details or prepaid requests, sends one reminder if unanswered and closes politely on refusal or abuse. |
+| Mandatory | M4 · Write-back and timeline | Implemented | The [sandbox checks](docs/verification.md#public-release-checks-on-26-december-2026) confirmed re-attempts, address updates, prepaid requests and returns. Each shipment has an event timeline. |
+| Mandatory | M5 · Operations console | Implemented | Operators can filter the queue, inspect chats and metrics, take over and resume. The [reviewer demo](#sign-in-to-operations) shows four read-only sample shipments. |
+| Mandatory | M6 · Safety | Implemented | The agent restricts model input to approved words and labels, excludes customer text from application logs, avoids refund or discount promises and honors STOP across handoffs. |
+| Good-to-have | G1 · Outcome accuracy and cost per rescue | Implemented | The [offline harness](scripts/evaluate.py) passed 300/300 supplied cases with a simulated TMS. The dashboard shows ₹ per rescue when `PILOT_COST_INR` is set and the TMS confirms at least one delivery. |
+| Good-to-have | G2 · Brand settings | Configurable | [`BRAND_RULES_JSON`](#configuration) controls the greeting tone, allowed actions and supported languages per brand. |
+| Bonus | Outbound voice reminder | Personal demo verified | [Twilio](#outbound-voice-fallback) delivered English and Hindi demo calls. Automatic calling is disabled on Render. Tamil and Hinglish voice checks used simulations only. |
+| Bonus | Pincode serviceability | Implemented | Before writing an address, the agent [checks serviceability with the TMS](docs/tms_contract.md). It blocks the update if the result is negative or uncertain. |
+| Bonus | Hindi and Tamil scripts | Implemented | The [chat templates](app/agent.py) support Hindi in Devanagari and Tamil in Tamil script, alongside English and Hinglish. |
 
 ## Start locally
 
