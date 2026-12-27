@@ -8,13 +8,16 @@ A multilingual failed-delivery recovery service and operations console. The Pyth
 
 ## Test logins
 
-**Reviewers can [open the live demo](https://dellivery-ndr-rescue-03ox.onrender.com/demo) without a username, password or token.** You can also select **Open reviewer demo** on the sign-in page. The same demo runs [locally](http://127.0.0.1:8000/demo) after setup.
+**[Open the interactive reviewer sandbox](https://dellivery-ndr-rescue-03ox.onrender.com/demo)** or select **Open reviewer demo** at sign-in. No credentials are needed. The [local demo](http://127.0.0.1:8000/demo) works after setup. Use fictional details only.
 
-1. Check for the **Synthetic reviewer demo · read only** badge and four shipments.
-2. Select `DEMO-1003` to inspect a rescheduled delivery, the sample chat and the voice event in the shipment timeline.
-3. Open **Team queue** to see the case awaiting human help. All records are fictional. This demo cannot contact customers, change shipments or access live operations data.
+1. Select **DEMO-1001** and **Take over**. Send a reply as the operator. Open **Customer chat** and answer it. The agent stays paused while the operator has control.
+2. Select **Back to console** and **Resume AI**. Open **Customer chat** again, choose the suggested delivery slot and press send. Return to the console to inspect the resolution and timeline.
+3. Choose **Sync sample TMS**. The simulated courier reports delivery for the rescheduled shipment. Two additional Hindi and Tamil cases appear. Repeat sync to check that the queue has no duplicates.
+4. **Team queue** includes an address case awaiting human help. Try **STOP** in an active customer chat to test opt-out. **DEMO-1003** shows an example voice event. **Reset demo** restores the four starting shipments.
 
-If you received a private reviewer token, you can enter it on the [sign-in page](https://dellivery-ndr-rescue-03ox.onrender.com/) for the same sample view. Only operators need the [operations token](#sign-in-to-operations). Keep both tokens private.
+Each page load starts a separate temporary session. Reloading starts over. Sessions last at most one hour and can end earlier if the service restarts or reaches capacity. The sandbox uses the regular conversation rules and a simulated TMS. It accepts valid pincodes except the sample rejection `999999`. The ₹8 total spend is illustrative. No customer, Gemini, Twilio, live shipment or evaluation session is involved.
+
+Private reviewer tokens still open the read-only sample dashboard at [sign-in](https://dellivery-ndr-rescue-03ox.onrender.com/). Only operators need the [operations token](#sign-in-to-operations). Keep both tokens private.
 
 ## Feature status
 
@@ -24,7 +27,7 @@ If you received a private reviewer token, you can enter it on the [sign-in page]
 | Mandatory | M2 · TMS integration | Implemented | The [TMS client](app/tms.py) handles pagination, rate limits, retries and backoff. Idempotency keys and shipment checks prevent duplicate bookings after lost responses. |
 | Mandatory | M3 · Conversation agent | Implemented | The [agent](app/agent.py) starts chats by failure reason in the customer's language, confirms slots, address details or prepaid requests, sends one reminder if unanswered and closes politely on refusal or abuse. |
 | Mandatory | M4 · Write-back and timeline | Implemented | The [sandbox checks](docs/verification.md#public-release-checks-on-26-december-2026) confirmed re-attempts, address updates, prepaid requests and returns. Each shipment has an event timeline. |
-| Mandatory | M5 · Operations console | Implemented | Operators can filter the queue, inspect chats and metrics, take over and resume. The [reviewer demo](#test-logins) shows four read-only sample shipments. |
+| Mandatory | M5 · Operations console | Implemented | [Try the sandbox](#test-logins) to filter shipments, inspect metrics, take over a chat, send messages as either participant, resume the agent and sync sample deliveries. |
 | Mandatory | M6 · Safety | Implemented | The agent restricts model input to approved words and labels, excludes customer text from application logs, avoids refund or discount promises and honors STOP across handoffs. |
 | Good-to-have | G1 · Outcome accuracy and cost per rescue | Implemented | The [offline harness](scripts/evaluate.py) passed 300/300 supplied cases with a simulated TMS. The dashboard shows ₹ per rescue when `PILOT_COST_INR` is set and the TMS confirms at least one delivery. |
 | Good-to-have | G2 · Brand settings | Configurable | [`BRAND_RULES_JSON`](#configuration) controls the greeting tone, allowed actions and supported languages per brand. |
@@ -57,7 +60,7 @@ For PostgreSQL integration tests, set `TEST_POSTGRES_URL` to a loopback PostgreS
 
 Open the console and enter the access token for your role. The operations token is the value after `OPS_API_TOKEN=` in the private `.env`. For a fresh installation, generate a unique value with `python -c "import secrets; print(secrets.token_urlsafe(32))"`, set it in `.env`, and restart the server. Keep it private. Use **Sign out** to clear the console. Reloading the page also clears access.
 
-Every operations API request requires a bearer token. `OPS_API_TOKEN` grants full operations access. `REVIEWER_API_TOKEN` must have a different value. Leaving it empty disables reviewer sign-in. The public `/demo` remains available. Both reviewer paths use the same sample records. Reviewers cannot sync data, take over conversations, send replies, resume AI, or copy customer chat links. Customer chat and evaluator routes work independently. Treat each customer conversation link as private.
+Every operations API request requires a bearer token. `OPS_API_TOKEN` grants full operations access. `REVIEWER_API_TOKEN` must have a different value. Leaving it empty disables reviewer sign-in. The public `/demo` remains available. Its changes apply only to the current sandbox. Neither reviewer path grants access to operator records or real customer links. Treat each customer conversation link as private.
 
 To enable optional reviewer sign-in locally, set `REVIEWER_API_TOKEN` in the private `.env`. For Render, add a secret environment variable with that name and deploy the application. The Render Blueprint generates a separate reviewer token for new Blueprint services. Share the public demo link with reviewers. Use a private channel if they need to test token sign-in.
 
@@ -251,6 +254,7 @@ The project owner used OpenAI Codex to review the brief, write and debug code, r
 | 23–25 | Added the Twilio reminder worker, investigated rejected calls and prepared hosted voice instructions. | The owner deployed the Cloudflare Worker and confirmed hearing the English delivery reminder. Tamil and Hinglish checks covered scripts and simulations only. |
 | 26 | Separated evaluator sessions from operations, fixed repeat delivery failures and updated the dashboard and Gemini routing. | Tests checked that two evaluator keys and an operator could use the same AWB independently. Browser checks covered sign-in, refresh and chat links at four screen widths. |
 | 27 | Added PostgreSQL storage, the [architecture document](ARCHITECTURE.md), and a read-only reviewer dashboard with a public demo link and optional token sign-in. | The owner confirmed the mobile interface worked. The frontend build and 85 local tests passed. The [reviewer test](tests/test_api.py) checks that both paths show only sample data, reject sync requests and never query the operations store. |
+| 27 | Extended the public demo with isolated customer and operator interactions using a simulated TMS. | [API tests](tests/test_api.py) check independent reviewer sessions, handoff, sample sync, opt-out, expiration and rejection of credentials from other roles. |
 
 ### Gemini in the running app
 

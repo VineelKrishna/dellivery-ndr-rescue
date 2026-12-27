@@ -27,6 +27,12 @@ class Store:
         elif path != ":memory:":
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self._lock = threading.RLock()
+        # A SQLite :memory: database lives only for the lifetime of its connection.
+        self._memory = None
+        if not database_url and path == ":memory:":
+            self._memory = sqlite3.connect(path, check_same_thread=False)
+            self._memory.row_factory = sqlite3.Row
+            self._memory.execute("PRAGMA foreign_keys=ON")
         self._local = threading.local()
         self._guards = [threading.RLock() for _ in range(128)]
         try:
@@ -38,6 +44,9 @@ class Store:
             raise
 
     def close(self):
+        if self._memory is not None:
+            with self._lock:
+                self._memory.close()
         if self._pool is not None:
             self._pool.close()
 
@@ -57,6 +66,10 @@ class Store:
         active = getattr(self._local, "transaction", None)
         if active is not None:
             yield active
+            return
+        if self._memory is not None:
+            with self._lock, self._memory as con:
+                yield con
             return
         if self._pool is not None:
             from app.postgres import transaction

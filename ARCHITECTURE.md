@@ -20,6 +20,8 @@ flowchart LR
     Local[(Operations SQLite)]
     Eval[(Evaluator SQLite per tenant)]
     Demo[Static demo records]
+    Sandbox[Reviewer agent and simulated TMS]
+    Samples[(SQLite in memory per sandbox)]
     Voice[Optional Twilio voice]
     Worker[Process-local background loops]
 
@@ -35,7 +37,9 @@ flowchart LR
     Store -->|DATABASE_URL set| PG
     Store -->|DATABASE_URL empty| Local
     App -->|Evaluation sessions| Eval
-    App -->|Reviewer requests| Demo
+    App -->|Read-only reviewer requests| Demo
+    App -->|Interactive sandbox session| Sandbox
+    Sandbox --> Samples
     App -->|starts| Worker
     Worker -->|schedule reminders| Agent
     Worker -->|optional approved call| Voice
@@ -52,7 +56,8 @@ The deployed Render service uses Neon PostgreSQL for operations and customer cha
 | Operations and customer chat with `DATABASE_URL` set | PostgreSQL in the `ndr_ops` schema, using the [Psycopg adapter](app/postgres.py) | Shipments, chats, timelines, pending jobs and write history persist in the configured database across application redeploys. |
 | Operations and customer chat with `DATABASE_URL` empty | SQLite at `DATABASE_PATH` | History survives while the file is retained. Docker Compose mounts the `rescue_data` volume for this purpose. |
 | [Evaluation API](README.md#evaluation-api) with either backend | One SQLite file under `<DATABASE_PATH>.eval/` per TMS base URL and evaluator key | Session mappings and keys live in memory. After a restart, repeat the start request with the same AWB and key to reconnect if the file and incident still exist. Render can discard these files. |
-| Reviewer dashboard | Four [synthetic records](app/reviewer_demo.py) | The app recreates the read-only demo from code on startup. |
+| Read-only reviewer login | Four [synthetic records](app/reviewer_demo.py) | The app recreates the samples from code on startup. |
+| Interactive reviewer sandbox | One [in-memory SQLite store](app/sandbox.py) per session | Each page load creates four cases. A simulated sync imports two more. Reset, expiry, eviction or process restart ends access. |
 
 If PostgreSQL initialization fails, startup stops. The service never switches to an empty SQLite database on a connection error. Once running, `GET /api/health` reports the operations backend in `storage` and returns HTTP 503 if the operations store is unavailable.
 
@@ -222,8 +227,9 @@ An unresolved write can block a new incident on the same AWB. For example, if th
 
 ## Boundaries and safety
 
-- The [public reviewer page](README.md#test-logins) at `/demo` reads only `GET /api/demo/dashboard`, `GET /api/demo/shipments` and `GET /api/demo/shipments/{demo_awb}`. The handler reads four built-in samples from [reviewer_demo.py](app/reviewer_demo.py). It rejects POST requests and never looks up an unknown shipment in the operations database.
-- Every `/api/ops/` request requires a bearer token. `OPS_API_TOKEN` grants operator access. A distinct, optional `REVIEWER_API_TOKEN` grants a reviewer session with the same sample data as the public demo. Both reviewer paths share one read-only handler. Neither can sync the TMS, send replies, take over or resume conversations, or retrieve customer chat links.
+- The [interactive reviewer sandbox](README.md#test-logins) at `/demo` requests a random session token from `POST /api/sandbox/session`. The page keeps it in memory and uses it only under `/api/sandbox/`. Requests select a private workspace before running shared console and chat handlers. Its agent uses local rules, a sample TMS and a separate in-memory database. It has no provider credentials, scheduled workers, public chat links or route to evaluator sessions.
+- Sessions expire after one hour. Each session accepts at most 150 write requests. The registry permits 20 new sessions per 10 seconds and retains up to 64 sessions. It evicts the least recently used session at capacity. Reset calls `POST /api/sandbox/end` and reloads the page. The simulated TMS reports a delivery after a re-attempt on the next sync. Those metrics demonstrate the workflow only.
+- Every `/api/ops/` request requires a bearer token. `OPS_API_TOKEN` grants operator access. A distinct optional `REVIEWER_API_TOKEN` grants read-only access to [static samples](app/reviewer_demo.py). The public `/api/demo/` endpoints continue to serve those samples and reject writes.
 - Customer chat links use unguessable conversation IDs as bearer access. Treat each link as private. Evaluator IDs are resolved through evaluator sessions and cannot be used with customer chat routes.
 - [`EvaluationRegistry`](app/main.py) clears the operations database URL and service TMS key from evaluator settings. Its file names use a digest of the TMS base URL and supplied key. Use a separate sandbox tenant for evaluation because sharing a TMS tenant can still affect the same remote shipments.
 - Request and application logs avoid message bodies, API keys, and shipment identifiers. Shipment and chat data remain sensitive information in the database.

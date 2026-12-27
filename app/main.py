@@ -15,6 +15,7 @@ from app import reviewer_demo
 from app.config import settings
 from app.incidents import incident_id, merge_case, older_than
 from app.logging_setup import configure_logging
+from app.sandbox import SandboxRegistry
 from app.store import Store
 from app.tms import TMSClient, TMSUnavailable, TMSRequestError
 
@@ -70,6 +71,7 @@ def client_for(cid: str | None = None):
 
 agent = Agent(store, client_for, settings)
 evaluations = EvaluationRegistry(settings)
+sandboxes = SandboxRegistry()
 _stop = threading.Event()
 _reminder_thread = threading.Thread(target=reminder_loop, args=(agent, _stop, evaluations.active_agents), daemon=True)
 _sync_lock = threading.Lock()
@@ -106,6 +108,11 @@ def _sync_ndrs(client):
 
 
 def _run_sync(client):
+    return _sync_into(client, agent)
+
+
+def _sync_into(client, agent):
+    store = agent.store
     ndrs = client.get_ndrs()
     started = 0
     latest = {}
@@ -265,6 +272,126 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200 if result else 404, result or {"error": "Shipment not found"})
         return self._send(403, {"error": "Reviewer access is read-only"})
 
+    def _sandbox(self, parsed, body=None):
+        """Select a disposable workspace before dispatch. Never enter live routes."""
+        path = "/api/" + parsed.path.removeprefix("/api/sandbox/")
+        if body is not None and path == "/api/session":
+            if self.headers.get_content_type() != "application/json":
+                return self._send(415, {"error": "JSON required"})
+            token = sandboxes.start()
+            if token is None:
+                return self._send(429, {"error": "Sandbox busy. Try again in 10 seconds."})
+            return self._send(201, {"token": token})
+        scheme, _, token = self.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            raise PermissionError("A sandbox session is required")
+        if body is not None and path == "/api/end":
+            sandboxes.end(token)
+            return self._send(200, {"ok": True})
+        with sandboxes.use(token) as workspace:
+            if body is None:
+                response = self._workspace_get(path, parsed.query, workspace.store, workspace.sample_cost, None)
+            elif workspace.writes_left <= 0:
+                response = (429, {"error": "Demo limit reached. Reset the sandbox to continue."})
+            else:
+                workspace.writes_left -= 1
+                if path == "/api/ops/sync":
+                    fetched, started = _sync_into(workspace.tms, workspace.agent)
+                    response = (200, {"fetched": fetched, "conversations_started": started})
+                else:
+                    response = self._workspace_post(path, body, workspace.agent)
+        if response is None:
+            return self._send(404, {"error": "Unknown sandbox route"})
+        return self._send(*response)
+
+    @staticmethod
+    def _workspace_get(path, query, store, pilot_cost, chat_origin):
+        chat_match = re.fullmatch(r"/api/chat/conversations/([^/]+)", path)
+        if chat_match:
+            conversation = store.get_conversation(unquote(chat_match.group(1)))
+            if not conversation:
+                return (404, {"error": "Conversation not found"})
+            return (200, {
+                "conversation_id": conversation["id"],
+                "language": conversation["language"],
+                "status": conversation["status"],
+                "human_owned": conversation["human_owned"],
+                "messages": store.list_messages(conversation["id"]),
+                "shipment": {"awb": conversation["awb"], "ndr_reason": store.conversation_reason(conversation)},
+            })
+        if path == "/api/ops/dashboard":
+            return (200, store.dashboard(pilot_cost))
+        if path == "/api/ops/shipments":
+            params = parse_qs(query)
+            page = params.get("page", ["1"])[0]
+            if not re.fullmatch(r"[1-9][0-9]{0,5}", page):
+                return (400, {"error": "Invalid page"})
+            rows = store.list_shipments(
+                offset=(int(page) - 1) * 50,
+                voice=params.get("voice", [""])[0],
+                resolution=params.get("resolution", [""])[0],
+                query=(params.get("q") or [""])[0],
+                reason=(params.get("reason") or [""])[0],
+                status=(params.get("status") or [""])[0],
+            )
+            return (200, rows)
+        match = re.fullmatch(r"/api/ops/shipments/([^/]+)", path)
+        if match:
+            awb = unquote(match.group(1))
+            result = store.shipment_detail(awb)
+            if result and chat_origin is not None:
+                result["chat_origin"] = chat_origin
+            return (200 if result else 404, result or {"error": "Shipment not found"})
+
+    @staticmethod
+    def _workspace_post(path, body, agent):
+        store = agent.store
+        match = re.fullmatch(r"/api/chat/conversations/([^/]+)/messages", path)
+        if match:
+            text = body.get("text")
+            if not isinstance(text, str) or len(text) > 4000:
+                return (400, {"error": "text is required and must be at most 4000 characters"})
+            replies = agent.process(unquote(match.group(1)), text)
+            return (200, {"messages": replies})
+        match = re.fullmatch(r"/api/ops/conversations/([^/]+)/(takeover|resume)", path)
+        if match:
+            cid, operation = unquote(match.group(1)), match.group(2)
+            conversation = store.get_conversation(cid)
+            if not conversation:
+                return (404, {"error": "Conversation not found"})
+            with store.guard(conversation["awb"]):
+                conversation = store.get_conversation(cid)
+                if conversation["opted_out"] or conversation["status"] in {"resolved", "closed"}:
+                    return (409, {"error": "This conversation is complete"})
+                if operation == "resume" and store.has_uncertain_write(conversation["awb"]):
+                    agent.recover(conversation["awb"])
+                    if store.has_uncertain_write(conversation["awb"]):
+                        return (409, {"error": "Check the outstanding TMS action before resuming"})
+                    if store.get_conversation(cid)["status"] == "resolved":
+                        return (200, {"conversation_id": cid, "human_owned": False, "resolved": True})
+                human = operation == "takeover"
+                store.update_conversation(cid, human_owned=human, status="needs_action" if human else "pending",
+                                          reminder_due_at=None)
+                store.add_event(conversation["awb"], "human_takeover" if human else "human_handoff", {}, cid)
+                return (200, {"conversation_id": cid, "human_owned": human})
+        match = re.fullmatch(r"/api/ops/conversations/([^/]+)/messages", path)
+        if match:
+            cid = unquote(match.group(1))
+            conversation = store.get_conversation(cid)
+            text = body.get("text")
+            if not conversation:
+                return (404, {"error": "Conversation not found"})
+            with store.guard(conversation["awb"]):
+                conversation = store.get_conversation(cid)
+                if conversation["opted_out"] or not conversation["human_owned"]:
+                    return (409, {"error": "Take over the conversation before replying"})
+                if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+                    return (400, {"error": "A message of at most 4000 characters is required"})
+                store.add_message(cid, "operator", text.strip(), "human_reply")
+                store.add_event(conversation["awb"], "message_sent", {"actor": "operator"}, cid)
+                return (200, {"ok": True})
+        return (404, {"error": "Route not found"})
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
@@ -274,6 +401,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(503, {"status": "unavailable"})
                 return self._send(200, {"status": "ok", "eval_enabled": settings.eval_enabled,
                                         "storage": store.backend})
+            if path.startswith("/api/sandbox/"):
+                return self._sandbox(parsed)
             if path.startswith("/api/demo/"):
                 return self._demo_get(path.removeprefix("/api/demo/"), parsed.query)
             role = self._ops_auth() if path.startswith("/api/ops/") else ""
@@ -284,42 +413,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, session)
             if role == "reviewer":
                 return self._demo_get(path.removeprefix("/api/ops/"), parsed.query)
-            chat_match = re.fullmatch(r"/api/chat/conversations/([^/]+)", path)
-            if chat_match:
-                conversation = store.get_conversation(unquote(chat_match.group(1)))
-                if not conversation:
-                    return self._send(404, {"error": "Conversation not found"})
-                return self._send(200, {
-                    "conversation_id": conversation["id"],
-                    "language": conversation["language"],
-                    "status": conversation["status"],
-                    "human_owned": conversation["human_owned"],
-                    "messages": store.list_messages(conversation["id"]),
-                    "shipment": {"awb": conversation["awb"], "ndr_reason": store.conversation_reason(conversation)},
-                })
-            if path == "/api/ops/dashboard":
-                return self._send(200, store.dashboard(settings.pilot_cost_inr))
-            if path == "/api/ops/shipments":
-                params = parse_qs(parsed.query)
-                page = params.get("page", ["1"])[0]
-                if not re.fullmatch(r"[1-9][0-9]{0,5}", page):
-                    return self._send(400, {"error": "Invalid page"})
-                rows = store.list_shipments(
-                    offset=(int(page) - 1) * 50,
-                    voice=params.get("voice", [""])[0],
-                    resolution=params.get("resolution", [""])[0],
-                    query=(params.get("q") or [""])[0],
-                    reason=(params.get("reason") or [""])[0],
-                    status=(params.get("status") or [""])[0],
-                )
-                return self._send(200, rows)
-            match = re.fullmatch(r"/api/ops/shipments/([^/]+)", path)
-            if match:
-                awb = unquote(match.group(1))
-                result = store.shipment_detail(awb)
-                if result:
-                    result["chat_origin"] = settings.public_chat_base_url
-                return self._send(200 if result else 404, result or {"error": "Shipment not found"})
+            result = self._workspace_get(path, parsed.query, store, settings.pilot_cost_inr, settings.public_chat_base_url)
+            if result is not None:
+                return self._send(*result)
             return self._static(path)
         except PermissionError as exc:
             return self._send(401, {"error": str(exc)})
@@ -330,6 +426,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         try:
+            if path.startswith("/api/sandbox/"):
+                return self._sandbox(urlparse(self.path), self._body())
             if path.startswith("/api/demo/"):
                 return self._send(403, {"error": "Reviewer access is read-only"})
             if path.startswith("/api/ops/"):
@@ -355,55 +453,11 @@ class Handler(BaseHTTPRequestHandler):
                 cid = unquote(match.group(1))
                 replies = evaluations.session(cid).process(cid, text)
                 return self._send(200, {"messages": replies})
-            match = re.fullmatch(r"/api/chat/conversations/([^/]+)/messages", path)
-            if match:
-                text = body.get("text")
-                if not isinstance(text, str) or len(text) > 4000:
-                    return self._send(400, {"error": "text is required and must be at most 4000 characters"})
-                replies = agent.process(unquote(match.group(1)), text)
-                return self._send(200, {"messages": replies})
             if path == "/api/ops/sync":
                 fetched, started = _sync_ndrs(client_for())
                 logger.info({"event": "tms_sync_complete", "count": fetched, "conversations_started": started})
                 return self._send(200, {"fetched": fetched, "conversations_started": started})
-            match = re.fullmatch(r"/api/ops/conversations/([^/]+)/(takeover|resume)", path)
-            if match:
-                cid, operation = unquote(match.group(1)), match.group(2)
-                conversation = store.get_conversation(cid)
-                if not conversation:
-                    return self._send(404, {"error": "Conversation not found"})
-                with store.guard(conversation["awb"]):
-                    conversation = store.get_conversation(cid)
-                    if conversation["opted_out"] or conversation["status"] in {"resolved", "closed"}:
-                        return self._send(409, {"error": "This conversation is complete"})
-                    if operation == "resume" and store.has_uncertain_write(conversation["awb"]):
-                        agent.recover(conversation["awb"])
-                        if store.has_uncertain_write(conversation["awb"]):
-                            return self._send(409, {"error": "Check the outstanding TMS action before resuming"})
-                        if store.get_conversation(cid)["status"] == "resolved":
-                            return self._send(200, {"conversation_id": cid, "human_owned": False, "resolved": True})
-                    human = operation == "takeover"
-                    store.update_conversation(cid, human_owned=human, status="needs_action" if human else "pending",
-                                              reminder_due_at=None)
-                    store.add_event(conversation["awb"], "human_takeover" if human else "human_handoff", {}, cid)
-                    return self._send(200, {"conversation_id": cid, "human_owned": human})
-            match = re.fullmatch(r"/api/ops/conversations/([^/]+)/messages", path)
-            if match:
-                cid = unquote(match.group(1))
-                conversation = store.get_conversation(cid)
-                text = body.get("text")
-                if not conversation:
-                    return self._send(404, {"error": "Conversation not found"})
-                with store.guard(conversation["awb"]):
-                    conversation = store.get_conversation(cid)
-                    if conversation["opted_out"] or not conversation["human_owned"]:
-                        return self._send(409, {"error": "Take over the conversation before replying"})
-                    if not isinstance(text, str) or not text.strip() or len(text) > 4000:
-                        return self._send(400, {"error": "A message of at most 4000 characters is required"})
-                    store.add_message(cid, "operator", text.strip(), "human_reply")
-                    store.add_event(conversation["awb"], "message_sent", {"actor": "operator"}, cid)
-                    return self._send(200, {"ok": True})
-            return self._send(404, {"error": "Route not found"})
+            return self._send(*self._workspace_post(path, body, agent))
         except PermissionError as exc:
             return self._send(401, {"error": str(exc)})
         except KeyError as exc:

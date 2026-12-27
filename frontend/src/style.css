@@ -106,6 +106,21 @@ input::placeholder { color: #62718a; }
 .top-actions { gap: 16px; font-size: 13px; }
 .page-heading:has(.reviewer-badge) { flex-wrap: wrap; gap: 6px; }
 .reviewer-badge { padding: 5px 9px; color: #68440b; background: #fff3d8; border: 1px solid #f0d79f; border-radius: 999px; font-size: 12px; font-weight: 700; }
+.sandbox-heading, .sandbox-actions, .sample-prompts { display: flex; gap: 8px; flex-wrap: wrap; }
+.sandbox-heading small { color: #195e54; font-weight: 600; margin-top: 3px; font-size: 13px; }
+.sandbox-tip { background: #edf5ff; color: #294e83; padding: 9px 14px; font-size: 13px; }
+.sandbox-dialog { border: 0; border-radius: 16px; padding: 0; width: min(510px, 96vw); color: var(--navy); box-shadow: 0 22px 76px #14253d45; }
+.sandbox-dialog::backdrop { background: #13244080; }
+.sandbox-dialog-bar { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: var(--navy); color: white; }
+.sandbox-dialog .customer-page { height: min(620px, 80vh); height: min(620px, 80dvh); }
+.sandbox-dialog .customer-card { margin: 0; border: 0; border-radius: 0; width: 100%; }
+.sandbox-dialog :is(.customer-top, .customer-chat-title, .customer-footer) { display: none; }
+.sandbox-dialog .customer-chat-messages { flex: 1 1 220px; min-height: 120px; }
+.sample-prompts { padding: 10px 12px 0; }
+.sample-prompts button { background: #edf5ff; color: #1d489d; border: 1px solid #cadcf8; padding: 7px 10px; font-size: 13px; border-radius: 15px; }
+.sample-prompts button:hover { background: #dceaff; }
+.sandbox-dialog .customer-composer { border-top: 0; }
+.blank-detail .primary-button { margin-top: 14px; }
 .page-content { margin: 0 auto; width: min(100%, 1720px); flex: 1; display: flex; flex-direction: column; gap: 14px; padding: 16px 20px; }
 .page-heading p { margin-top: 3px; }
 .overview-toggle, .panel-switch { display: none; }

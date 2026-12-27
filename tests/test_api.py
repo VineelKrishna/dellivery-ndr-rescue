@@ -53,7 +53,7 @@ class APIContractTests(unittest.TestCase):
 
     def request(self, path, method="GET", body=None, authorization="Bearer test-ops-token"):
         headers = {"Content-Type": "application/json"}
-        if path.startswith("/api/ops/") and authorization:
+        if path.startswith(("/api/ops/", "/api/sandbox/")) and authorization:
             headers["Authorization"] = authorization
         data = json.dumps(body).encode("utf-8") if body is not None else None
         req = Request("http://127.0.0.1:" + str(self.port) + path, data=data, method=method, headers=headers)
@@ -93,6 +93,78 @@ class APIContractTests(unittest.TestCase):
                     self.assertEqual(403, get("/shipments/PRIVATE-1")[0])
                     self.assertEqual(403, self.request(prefix + "/sync", "POST", {}, auth)[0])
             self.assertEqual([], operations.mock_calls)
+
+    def sandbox(self):
+        status, data = self.request("/api/sandbox/session", "POST", {}, None)
+        self.assertEqual(201, status)
+        token = data["token"]
+        self.addCleanup(api.sandboxes.end, token)
+
+        def request(resource, body=None):
+            return self.request("/api/sandbox/" + resource, "GET" if body is None else "POST",
+                                body, "Bearer " + token)
+        return token, request
+
+    def test_interactive_sandbox_sync_chat_handoff_and_isolation(self):
+        with patch.object(api, "store") as live, patch.object(api, "agent") as live_agent, \
+                patch.object(api, "TMSClient") as tms, patch.object(api, "evaluations") as evaluation:
+            token, first = self.sandbox()
+            _, second = self.sandbox()
+            self.assertEqual(401, self.request("/api/ops/dashboard", authorization="Bearer " + token)[0])
+            self.assertEqual(401, self.request("/api/sandbox/ops/dashboard", authorization=None)[0])
+            self.assertEqual(401, self.request("/api/sandbox/ops/dashboard")[0])
+            self.assertEqual(404, first("eval/conversations", {})[0])
+            self.assertEqual(404, first("ops/shipments/PRIVATE-1")[0])
+            self.assertEqual(4, first("ops/shipments")[1]["total"])
+            self.assertEqual(1, first("ops/shipments?q=Asha")[1]["total"])
+            self.assertEqual(2, first("ops/sync", {})[1]["conversations_started"])
+            self.assertEqual(0, first("ops/sync", {})[1]["conversations_started"])
+            self.assertEqual(6, first("ops/shipments")[1]["total"])
+            self.assertEqual(4, second("ops/shipments")[1]["total"])
+            item = "ops/shipments/DEMO-1001"
+            detail = first(item)[1]
+            self.assertNotIn("chat_origin", detail)
+            cid = detail["conversation"]["id"]
+            operator = "ops/conversations/" + cid
+            customer = "chat/conversations/" + cid
+            self.assertEqual(404, second(customer)[0])
+            self.assertEqual(404, second(operator + "/takeover", {})[0])
+            self.assertEqual(409, first(operator + "/messages", {"text": "early"})[0])
+            self.assertTrue(first(operator + "/takeover", {})[1]["human_owned"])
+            self.assertEqual([], first(customer + "/messages", {"text": "hello"})[1]["messages"])
+            self.assertEqual(200, first(operator + "/messages", {"text": "Which day?"})[0])
+            self.assertEqual("Which day?", first(customer)[1]["messages"][-1]["text"])
+            self.assertFalse(first(operator + "/resume", {})[1]["human_owned"])
+            from datetime import date
+            with patch.object(api.Agent, "_today", return_value=date(2026, 12, 22)):
+                reply = first(customer + "/messages", {"text": "Please deliver tomorrow evening"})
+            self.assertTrue(reply[1]["messages"])
+            self.assertEqual("reattempt_scheduled", first(item)[1]["conversation"]["resolution"])
+            self.assertEqual(3, first("ops/dashboard")[1]["resolved_shipments"])
+            self.assertEqual(200, first("ops/sync", {})[0])
+            self.assertEqual("delivered", first(item)[1]["shipment"]["status"])
+            self.assertEqual(2, first("ops/dashboard")[1]["rescued_count"])
+            self.assertEqual("pending", second(item)[1]["conversation"]["status"])
+            self.assertEqual(200, first("end", {})[0])
+            self.assertEqual(401, first(item)[0])
+            for dependency in (live, live_agent, tms, evaluation):
+                self.assertEqual([], dependency.mock_calls)
+
+    def test_sandbox_stop_expiry_and_write_limit(self):
+        token, request = self.sandbox()
+        cid = request("ops/shipments/DEMO-1002")[1]["conversation"]["id"]
+        customer = "chat/conversations/" + cid + "/messages"
+        self.assertTrue(request(customer, {"text": "STOP"})[1]["messages"])
+        self.assertEqual([], request(customer, {"text": "Hi"})[1]["messages"])
+        self.assertEqual(409, request("ops/conversations/" + cid + "/resume", {})[0])
+        with api.sandboxes.use(token) as workspace:
+            self.assertIsNone(workspace.agent.settings.voice)
+            self.assertFalse(workspace.agent.settings.llm_api_key)
+            workspace.writes_left = 0
+        self.assertEqual(429, request("ops/sync", {})[0])
+        with api.sandboxes.use(token) as workspace:
+            workspace.expires = 0
+        self.assertEqual(401, request("ops/dashboard")[0])
 
     def test_eval_isolated_from_operations_other_keys_and_customer_chat(self):
         awb = "API-1"

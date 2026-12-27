@@ -54,7 +54,7 @@ type PublicConversation = {
   messages: Message[];
   shipment: { awb: string; ndr_reason: string };
 };
-type AccessRole = 'operator' | 'reviewer';
+type AccessRole = 'operator' | 'reviewer' | 'sandbox';
 
 const emptyMetrics: Metrics = {
   total_ndr_shipments: 0, customers_contacted: 0, resolved_shipments: 0,
@@ -143,10 +143,52 @@ function App() {
       <small>Access ends when you sign out or reload this page.</small>
       {window.location.pathname === '/' && <div className="demo-entry">
         <a className="outline-button" href="/demo">Open reviewer demo</a>
-        <small>Explore four sample shipments. Read only, no token needed.</small>
+        <small>Try both sides of a delivery chat with sample data. No token needed.</small>
       </div>}
     </form>
   </main>;
+}
+
+function ReviewerSandbox() {
+  const [token, setToken] = useState('');
+  const [error, setError] = useState('');
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void (async () => {
+      try {
+        const response = await fetch('/api/sandbox/session', {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}', redirect: 'error',
+        });
+        const result = await response.json();
+        if (!response.ok || !result.token) throw new Error(result.error || 'Unable to start the demo.');
+        setToken(result.token);
+      } catch (e) {
+        setError('Could not start the reviewer sandbox. Please try again in a few seconds.');
+      }
+    })();
+  }, []);
+
+  function leave(expired = false) {
+    if (expired) {
+      setError('Your temporary session has ended. Start again with fresh sample shipments.');
+      return;
+    }
+    void fetch('/api/sandbox/end', {
+      method: 'POST', headers: {Authorization: 'Bearer ' + token}, keepalive: true, redirect: 'error',
+    }).catch(() => {});
+    window.location.replace('/');
+  }
+  if (error || !token) return <main className="access-page">
+    <div className="access-card">
+      <h1>Reviewer sandbox</h1>
+      {error ? <><p role="alert">{error}</p>
+        <button className="primary-button" onClick={() => window.location.reload()}>Start again</button>
+      </> : <p role="status">Preparing your sample shipments…</p>}
+    </div>
+  </main>;
+  return <Operations token={token} role="sandbox" signOut={leave} />;
 }
 
 function OperatorMenu({side, paused, toggle, signOut, updated, role}: {
@@ -178,22 +220,25 @@ function OperatorMenu({side, paused, toggle, signOut, updated, role}: {
   }, [open]);
   return <div ref={root} className={'operator-menu' + (side ? ' side-menu' : '')}>
     <button ref={trigger} className={side ? 'more' : 'avatar top-avatar'}
-      aria-expanded={open} aria-controls={id} aria-label={side ? 'More workspace options' : role === 'reviewer' ? 'Reviewer options' : 'Operator options'}
-      onClick={() => setOpen(!open)}>{side ? '•••' : role === 'reviewer' ? 'RV' : 'OP'}</button>
+      aria-expanded={open} aria-controls={id} aria-label={side ? 'More workspace options' : role !== 'operator' ? 'Reviewer options' : 'Operator options'}
+      onClick={() => setOpen(!open)}>{side ? '•••' : role !== 'operator' ? 'RV' : 'OP'}</button>
     {open && <div id={id} className="operator-options" role="group" aria-label="Operations session">
-      <strong>{role === 'reviewer' ? 'Reviewer access' : 'Operations'}</strong>
+      <strong>{role === 'sandbox' ? 'Reviewer sandbox' : role === 'reviewer' ? 'Reviewer access' : 'Operations'}</strong>
       <span>{updated ? 'Queue updated at ' + updated : 'Waiting for queue'}</span>
       <button onClick={() => { toggle(); setOpen(false); trigger.current?.focus(); }}>
         {paused ? 'Resume auto-refresh' : 'Pause auto-refresh'}
       </button>
-      <button onClick={signOut}>Sign out</button>
+      <button onClick={signOut}>{role === 'sandbox' ? 'Exit sandbox' : 'Sign out'}</button>
     </div>}
   </div>;
 }
 
 function Operations({token, role, signOut}: {token: string; role: AccessRole; signOut: (expired?: boolean) => void}) {
   const readOnly = role === 'reviewer';
-  const readBase = readOnly && !token ? '/api/demo' : '/api/ops';
+  const sandbox = role === 'sandbox';
+  const base = sandbox ? '/api/sandbox/ops' : '/api/ops';
+  const [customerId, setCustomerId] = useState('');
+  const customerDialog = useRef<HTMLDialogElement>(null);
   const [metrics, setMetrics] = useState(emptyMetrics);
   const [shipments, setShipments] = useState<Shipment[]>([]);
   const [selected, setSelected] = useState<string>('');
@@ -239,6 +284,7 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
     const response = await fetch(url, {
       ...init,
       headers: requestHeaders,
+      redirect: 'error',
     });
     if (response.status === 401) signOut(true);
     const body = await response.json().catch(() => ({}));
@@ -255,8 +301,8 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
     if (reason) params.set('reason', reason);
     if (status) params.set('status', status);
     const [dash, list] = await Promise.all([
-      api<Metrics>(readBase + '/dashboard'),
-      api<{ items: Shipment[]; total: number }>(readBase + '/shipments?' + params.toString()),
+      api<Metrics>(base + '/dashboard'),
+      api<{ items: Shipment[]; total: number }>(base + '/shipments?' + params.toString()),
     ]);
     if (request !== requests.list) return false;
     setUpdated(new Date().toLocaleTimeString());
@@ -310,7 +356,7 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
   async function openShipment(awb: string) {
     const request = ++requests.detail;
     try {
-      const value = await api<Detail>(readBase + '/shipments/' + encodeURIComponent(awb));
+      const value = await api<Detail>(base + '/shipments/' + encodeURIComponent(awb));
       if (request === requests.detail) setDetail(value);
     } catch (e) {
       setError((e as Error).message);
@@ -347,8 +393,11 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
     setBusy(true);
     setError('');
     try {
-      const result = await api<{ fetched: number }>('/api/ops/sync', { method: 'POST', body: '{}' });
-      setToast({ text: 'Synced ' + result.fetched + ' TMS records' });
+      const result = await api<{ fetched: number; conversations_started: number }>(base + '/sync', { method: 'POST', body: '{}' });
+      setToast({ text: sandbox ? result.conversations_started
+        ? 'Added two sample shipments to the NDR inbox' : 'Sample TMS synced · No new shipments'
+        : 'Synced ' + result.fetched + ' TMS records' });
+      if (selected) await openShipment(selected);
       await refreshList();
     } catch (e) {
       setError((e as Error).message);
@@ -361,7 +410,7 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
     if (!detail?.conversation) return;
     setBusy(true);
     try {
-      await api('/api/ops/conversations/' + detail.conversation.id + '/takeover', { method: 'POST', body: '{}' });
+      await api(base + '/conversations/' + detail.conversation.id + '/takeover', { method: 'POST', body: '{}' });
       await Promise.all([openShipment(detail.shipment.awb), refreshList()]);
       setToast({ text: 'Conversation assigned to you' });
     } catch (e) {
@@ -375,7 +424,7 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
     if (!detail?.conversation) return;
     setBusy(true);
     try {
-      const response = await api<{resolved?: boolean}>('/api/ops/conversations/' + detail.conversation.id + '/resume', { method: 'POST', body: '{}' });
+      const response = await api<{resolved?: boolean}>(base + '/conversations/' + detail.conversation.id + '/resume', { method: 'POST', body: '{}' });
       await Promise.all([openShipment(detail.shipment.awb), refreshList()]);
       setToast({ text: response.resolved ? 'TMS update verified. Conversation resolved.' : 'AI handling resumed' });
     } catch (e) {
@@ -390,7 +439,7 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
     if (!detail?.conversation || !draft.trim()) return;
     setBusy(true);
     try {
-      await api('/api/ops/conversations/' + detail.conversation.id + '/messages', {
+      await api(base + '/conversations/' + detail.conversation.id + '/messages', {
         method: 'POST', body: JSON.stringify({ text: draft.trim() }),
       });
       setDraft('');
@@ -419,8 +468,8 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
         <div className="sidebar-bottom">
           <div className="side-status"><span className="live-dot" /> {metrics.pending_conversations} pending</div>
           <div className="operator">
-            <div className="avatar">{readOnly ? 'RV' : 'OP'}</div>
-            <div><strong>{readOnly ? 'Reviewer' : 'Operations'}</strong><small>{readOnly ? 'Read-only access' : 'Rescue desk'}</small></div>
+            <div className="avatar">{role === 'operator' ? 'OP' : 'RV'}</div>
+            <div><strong>{role === 'operator' ? 'Operations' : 'Reviewer'}</strong><small>{sandbox ? 'Sandbox' : readOnly ? 'Read-only access' : 'Rescue desk'}</small></div>
             <OperatorMenu {...menu} side />
           </div>
         </div>
@@ -435,15 +484,25 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
           </div>
         </header>
         <section className="page-content">
-          <div className="page-heading">
+          <div className={'page-heading' + (sandbox ? ' sandbox-heading' : '')}>
             <div>
-              <h1>Failed deliveries</h1>
-              {!readOnly && <p>Resolve NDRs before they become returns to origin.</p>}
+              <h1>{sandbox ? 'Reviewer sandbox' : 'Failed deliveries'}</h1>
+              {sandbox ? <small>Sample shipments only · No real calls or deliveries</small>
+                : !readOnly && <p>Resolve NDRs before they become returns to origin.</p>}
             </div>
-            {readOnly && <span className="reviewer-badge">Synthetic reviewer demo · read only</span>}
-            {!readOnly && <button className="primary-button" disabled={busy} onClick={() => void syncTms()}>
-              <span className="button-icon">↻</span>{busy ? 'Working…' : 'Sync TMS'}
-            </button>}
+            {readOnly && <div className="sandbox-actions"><span className="reviewer-badge">Synthetic reviewer demo · read only</span>
+              <a href="/demo">Try interactive sandbox</a></div>}
+            {!readOnly && <div className="sandbox-actions">
+              {sandbox && <button className="outline-button" disabled={busy} onClick={() => {
+                if (!window.confirm('Reset this sandbox? Your sample conversations will be cleared.')) return;
+                setBusy(true);
+                void api('/api/sandbox/end', {method: 'POST'}).then(() => window.location.reload())
+                  .catch(e => { setBusy(false); setError(e.message); });
+              }}>Reset demo</button>}
+              <button className="primary-button" disabled={busy} onClick={() => void syncTms()}>
+                <span className="button-icon">↻</span>{busy ? 'Working…' : sandbox ? 'Sync sample TMS' : 'Sync TMS'}
+              </button>
+            </div>}
           </div>
 
           <button className="overview-toggle" aria-expanded={overviewOpen} aria-controls="metrics" onClick={() => setOverviewOpen(!overviewOpen)}>
@@ -471,7 +530,7 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
             <div className="list-panel">
               <div className="panel-heading">
                 <div><h2>NDR queue</h2><span className="subtle" aria-live="polite">
-                  {refreshing ? 'Refreshing…' : paused ? total + ' matches · Paused' : total + ' matching shipments'}
+                  {refreshing ? 'Refreshing…' : paused ? total + ' matches · Paused' : total + (total === 1 ? ' matching shipment' : ' matching shipments')}
                 </span></div>
                 <button className="voice-toggle" aria-pressed={!!voice} title="Show shipments with voice activity"
                   onClick={() => { resetSelection(); setVoice(voice ? '' : 'any'); }}>
@@ -547,13 +606,22 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
               {detail ? <Conversation
                 detail={detail}
                 readOnly={readOnly}
+                onCustomer={sandbox ? (id: string) => {
+                  setCustomerId(id);
+                  customerDialog.current?.showModal();
+                } : undefined}
                 draft={draft}
                 setDraft={setDraft}
                 onTakeover={() => void takeover()}
                 onResume={() => void resume()}
                 onSend={sendOperatorMessage}
                 busy={busy}
-              /> : selected ? <div className="loading-line" role="status">Loading conversation…</div> : <div className="blank-detail"><div className="blank-symbol">◌</div><h3>Select a shipment</h3><p>Choose an NDR from the queue to view its conversation and timeline.</p></div>}
+              /> : selected ? <div className="loading-line" role="status">Loading conversation…</div> : <div className="blank-detail"><div className="blank-symbol">◌</div>
+                {sandbox ? <><h3>Try both sides of a chat</h3>
+                  <p>Take over a sample delivery, reply as the operator, then open customer chat to answer. Resume AI to let the agent take over.</p>
+                  <button className="primary-button" onClick={() => { showQueue(''); setSelected('DEMO-1001'); }}>Open DEMO-1001</button>
+                </> : <><h3>Select a shipment</h3><p>Choose an NDR from the queue to view its conversation and timeline.</p></>}
+              </div>}
             </div>
 
             <aside className="detail-panel">
@@ -562,6 +630,16 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
           </section>
         </section>
       </main>
+      {sandbox && <dialog ref={customerDialog} className="sandbox-dialog" aria-label="Sample customer chat" onClose={() => {
+        setCustomerId('');
+        if (selected) void openShipment(selected);
+        void refreshList().catch(e => setError(e.message));
+      }}>
+        <div className="sandbox-dialog-bar"><strong>Customer view</strong>
+          <button className="outline-button" onClick={() => customerDialog.current?.close()}>Back to console</button>
+        </div>
+        {customerId && <CustomerChat conversationId={customerId} sandboxToken={token} />}
+      </dialog>}
     </div>
   );
 }
@@ -657,7 +735,8 @@ function ChatLink({id, origin, awb}: {id: string; origin?: string; awb: string})
   </>;
 }
 
-function Conversation({ detail, readOnly, draft, setDraft, onTakeover, onResume, onSend, busy }: {
+function Conversation({ detail, readOnly, draft, setDraft, onTakeover, onResume, onSend, busy, onCustomer }: {
+  onCustomer?: (id: string) => void;
   detail: Detail; readOnly: boolean; draft: string; setDraft: (value: string) => void; onTakeover: () => void; onResume: () => void;
   onSend: (event: FormEvent) => void; busy: boolean;
 }) {
@@ -672,7 +751,8 @@ function Conversation({ detail, readOnly, draft, setDraft, onTakeover, onResume,
       </div>
       {conversation && <div className="control-actions">
         <StatusPill value={conversation.status} />
-        {!readOnly && <ChatLink key={conversation.id} id={conversation.id} origin={detail.chat_origin} awb={detail.shipment.awb} />}
+        {onCustomer ? <button className="primary-button compact" disabled={busy} onClick={() => onCustomer(conversation.id)}>Customer chat</button>
+          : !readOnly && <ChatLink key={conversation.id} id={conversation.id} origin={detail.chat_origin} awb={detail.shipment.awb} />}
         {!readOnly && !conversation.opted_out && !["resolved", "closed"].includes(conversation.status) && (conversation.human_owned
           ? <button className="outline-button compact" disabled={busy} onClick={onResume}>Resume AI</button>
           : <button className="outline-button compact" disabled={busy} onClick={onTakeover}>Take over</button>)}
@@ -694,6 +774,13 @@ function Conversation({ detail, readOnly, draft, setDraft, onTakeover, onResume,
       <button className="send-button" disabled={busy || !draft.trim()} aria-label="Send message">➤</button>
       <span className="composer-hint">You have control · AI paused</span>
     </form>}
+    {onCustomer && conversation && <div className="sandbox-tip">
+      {conversation.opted_out ? 'Customer opted out. Reset the demo to start over.' :
+        conversation.status === 'resolved' ? 'Sample outcome recorded. Check the timeline or sync to refresh delivery status.' :
+        conversation.status === 'closed' ? 'Chat closed. Try another shipment or reset the demo.' :
+        conversation.human_owned ? 'Open Customer chat to see your reply, then resume AI to automate the next turn.' :
+        'Open Customer chat to try the agent, or take over to send a manual reply.'}
+    </div>}
     <details className="timeline">
       <summary>Shipment timeline <span>({detail.timeline.length})</span></summary>
       <div className="timeline-list">
@@ -712,7 +799,12 @@ function Conversation({ detail, readOnly, draft, setDraft, onTakeover, onResume,
   </div>;
 }
 
-function CustomerChat({ conversationId }: { conversationId: string }) {
+function CustomerChat({ conversationId, sandboxToken }: { conversationId: string; sandboxToken?: string }) {
+  const url = (sandboxToken ? '/api/sandbox/chat/' : '/api/chat/') + 'conversations/' + encodeURIComponent(conversationId);
+  const auth: Record<string,string> = sandboxToken ? {Authorization: 'Bearer ' + sandboxToken} : {};
+  const saturday = sandboxToken && new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata', weekday: 'short',
+  }).format(new Date()) === 'Sat';
   const [conversation, setConversation] = useState<PublicConversation | null>(null);
   const [draft, setDraft] = useState('');
   const [loading, setLoading] = useState(true);
@@ -723,7 +815,7 @@ function CustomerChat({ conversationId }: { conversationId: string }) {
 
   async function load() {
     try {
-      const response = await fetch('/api/chat/conversations/' + encodeURIComponent(conversationId));
+      const response = await fetch(url, {headers: auth, redirect: 'error'});
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || 'Conversation not available.');
       setConversation(body as PublicConversation);
@@ -745,9 +837,10 @@ function CustomerChat({ conversationId }: { conversationId: string }) {
     if (!draft.trim() || sending) return;
     setSending(true);
     try {
-      const response = await fetch('/api/chat/conversations/' + encodeURIComponent(conversationId) + '/messages', {
+      const response = await fetch(url + '/messages', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...auth },
+        redirect: 'error',
         body: JSON.stringify({ text: draft.trim() }),
       });
       const body = await response.json();
@@ -779,14 +872,25 @@ function CustomerChat({ conversationId }: { conversationId: string }) {
             <div>{message.text}</div><time dateTime={message.created_at}>{formatClock(message.created_at)}</time>
           </div>)}
         {!loading && conversation?.human_owned && <div className="human-note">A delivery specialist is replying. Automated messages are paused.</div>}
-        {!loading && conversation?.status === 'closed' && <div className="human-note">This conversation is closed. Reply STOP at any time to opt out.</div>}
+        {!loading && conversation?.status === 'closed' && <div className="human-note">{sandboxToken
+          ? 'Conversation closed. Return to the console to try another case.'
+          : 'This conversation is closed. Reply STOP at any time to opt out.'}</div>}
+        {sandboxToken && conversation?.status === 'resolved' && <div className="human-note">Sample outcome recorded. Return to the console to see the timeline.</div>}
       </div>
       {error && <div className="customer-error" role="alert">{error}</div>}
-      <form className="customer-composer" onSubmit={send}>
+      {sandboxToken && conversation && !['closed','resolved'].includes(conversation.status) &&
+        <div className="sample-prompts" aria-label="Sample replies">
+          {(conversation.human_owned ? ['Can you help me?', 'Thanks for checking'] :
+            conversation.shipment.ndr_reason === 'ADDRESS_ISSUE' ? ['12 Sample Road, near City Park, Bengaluru, 560001'] :
+            conversation.shipment.ndr_reason === 'COD_NOT_READY' ? ['Yes', 'No'] :
+            [saturday ? 'Please deliver day after tomorrow evening' : 'Please deliver tomorrow evening', 'Switch to prepaid']).concat('STOP').map(text =>
+              <button key={text} disabled={sending} onClick={() => setDraft(text)}>{text}</button>)}
+        </div>}
+      {(!sandboxToken || (conversation && !['closed', 'resolved'].includes(conversation.status))) && <form className="customer-composer" onSubmit={send}>
         <input value={draft} onChange={e => setDraft(e.target.value)} placeholder="Type a message…" maxLength={4000} aria-label="Message" />
         <button disabled={sending || !draft.trim()} aria-label="Send message">{sending ? '…' : '➤'}</button>
-      </form>
-      <div className="customer-help">Please don’t share payment passwords or one-time codes here.</div>
+      </form>}
+      <div className="customer-help">{sandboxToken ? 'Sample data only. Use fictional details.' : 'Please don’t share payment passwords or one-time codes here.'}</div>
     </main>
     <footer className="customer-footer">Powered by Dellivery · Send <strong>STOP</strong> to opt out</footer>
   </div>;
@@ -915,7 +1019,7 @@ const demo = /^\/demo\/?$/.test(window.location.pathname);
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     {chatMatch ? <CustomerChat conversationId={decodeURIComponent(chatMatch[1])} />
-      : demo ? <Operations token="" role="reviewer" signOut={() => window.location.replace('/')} />
+      : demo ? <ReviewerSandbox />
       : <App />}
   </React.StrictMode>,
 );
