@@ -46,6 +46,7 @@ class Settings:
     log_file: str = os.getenv("LOG_FILE") or "./logs/dellivery.log"
     log_level: str = os.getenv("LOG_LEVEL") or "INFO"
     database_path: str = os.getenv("DATABASE_PATH", "./data/dellivery.sqlite3")
+    database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", "").strip(), repr=False)
     eval_enabled: bool = _bool("EVAL_ENABLED", False)
     ops_api_token: str = field(default_factory=lambda: os.getenv("OPS_API_TOKEN", "").strip(), repr=False)
     public_chat_base_url: str = os.getenv("PUBLIC_CHAT_BASE_URL", "").strip().rstrip("/")
