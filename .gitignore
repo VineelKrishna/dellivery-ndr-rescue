@@ -5,6 +5,10 @@ node_modules/
 frontend/dist/
 frontend/static/
 frontend/*.tsbuildinfo
+# Private rehearsal notes and saved registration pages
+/demo/
+/*Registration*.html
+/*Registration*_files/
 data/
 logs/
 *.log

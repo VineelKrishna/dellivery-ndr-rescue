@@ -156,7 +156,7 @@ After a restart, repeat the first request with the same AWB and key to reconnect
 
 ## TMS integration
 
-The sandbox contract is recorded in `data/tms-openapi.txt`. The adapter uses bearer authentication, a shared 30 requests/minute limiter per key, 50-item NDR pages, the documented shipment/NDR routes, pincode serviceability checks, and the documented re-attempt, address, prepaid, RTO, and opt-out write schemas. Writes reuse the persisted operation key through `Idempotency-Key`; ambiguous results are reconciled against shipment state or assigned for human review. Set the returned tenant key in `TMS_API_KEY`; never commit it. See `docs/tms_contract.md` for the request details and key setup.
+The [TMS contract](docs/tms_contract.md) lists the sandbox routes, payloads and key setup. The adapter uses bearer authentication, a shared limit of 30 requests per minute per key, and pages of 50 NDRs. It verifies pincode serviceability before changing an address. Write retries reuse the saved `Idempotency-Key`. The agent checks uncertain results against the shipment and flags unresolved cases for human review. Store the tenant key privately in `TMS_API_KEY`.
 
 ## Configuration
 
@@ -265,7 +265,7 @@ A model suggestion alone can trigger a follow-up question. The application enfor
 ## Verification
 
 - `python -m unittest discover -s tests -v` runs the local unit and HTTP tests with temporary databases.
-- Save the [pilot release ZIP](https://github.com/neeraj0786/aiopen-r2-datasets/releases/tag/dellivery-v1) as `data/dellivery_pack_v1.zip`. Run `python scripts/evaluate.py --dataset data/dellivery_pack_v1.zip` to test the sample conversations with a fake TMS and a fixed reference date of 22 December 2026 in India. The language check uses the first response and a script/vocabulary heuristic. Intent is inferred from expected actions for cases with replies. The harness checks exact dates and slots or corrected address fields where applicable. Serviceability is simulated.
+- Create a local `data` folder and save the [India AI Open pilot pack v1.1 (ZIP)](https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797841775583-dellivery_pack_v1.1.zip) as `data/dellivery_pack_v1.zip`. Run `python scripts/evaluate.py` to test the 300 sample conversations with a simulated TMS and a fixed reference date of 22 December 2026 in India. The language check uses the first response and a script/vocabulary heuristic. Intent is inferred from expected actions for cases with replies. The harness checks exact dates and slots or corrected address fields where applicable. Serviceability is simulated.
 - `python scripts/check_dashboard.py` runs the built console in locally installed headless Chrome with synthetic shipments, a simulated clipboard and simulated sharing. Set `CHROME_BIN` if Chrome is installed in a different location.
 - `python scripts/verify_sandbox.py --isolated-tenant` creates a fresh hosted sandbox tenant, starts the evaluation API against a temporary database, creates five NDRs and verifies the resulting TMS states. It also checks repeated booking and STOP messages. Omitting the flag writes test records to the configured sandbox tenant.
 

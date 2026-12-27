@@ -47,7 +47,7 @@ The agent uses the TMS language preference when available and checks customer re
 
 ## 7. Frontend and operations dashboard
 
-The operations console reads [dashboard metrics](../ARCHITECTURE.md#dashboard-metrics), shipment lists, timelines and conversation history from the configured operations store. Operators can search, filter, take over, reply and resume automation. The read-only reviewer dashboard uses [synthetic examples](../app/reviewer_demo.py) and never queries the operations store.
+The operations console reads [dashboard metrics](../ARCHITECTURE.md#dashboard-metrics), shipment lists, timelines and conversation history from the configured operations store. Operators can search, filter, take over, reply and resume automation. The [interactive reviewer sandbox](../README.md#test-logins) gives each session a temporary store and simulated courier so reviewers can try both sides of a conversation. The optional read-only reviewer login uses [static examples](../app/reviewer_demo.py). Both reviewer paths keep operations data private.
 
 ## 8. Reliability, retries, and idempotency
 

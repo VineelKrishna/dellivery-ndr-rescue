@@ -1,6 +1,6 @@
 # TMS sandbox contract
 
-The [pilot pack](https://github.com/neeraj0786/aiopen-r2-datasets/releases/tag/dellivery-v1) README lists [the working sandbox](https://d2fx6o52qv8n2b.cloudfront.net/). On 26 December 2026 this host returned the Dellivery TMS text contract over HTTPS. The earlier `d1koyi9gmfyw6w.cloudfront.net` address from the Word brief failed DNS resolution during the same check. Use `TMS_BASE_URL=https://d2fx6o52qv8n2b.cloudfront.net`.
+The [pilot pack v1.1](../README.md#verification) and the registration page point to the same [TMS sandbox and API documentation](https://d2fx6o52qv8n2b.cloudfront.net/). Use `TMS_BASE_URL=https://d2fx6o52qv8n2b.cloudfront.net`.
 
 Authentication is `Authorization: Bearer <key>`. Create a tenant with `POST /v1/sandbox/tenants` and `{"name":"Dellivery NDR Rescue"}`. Keep the returned `api_key` in the private `TMS_API_KEY` environment variable for service polling. Evaluation requests supply a separate tenant key.
 

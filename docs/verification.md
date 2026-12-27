@@ -1,8 +1,17 @@
-# Dellivery NDR Rescue pilot review
+# Dellivery NDR Rescue verification
 
-Reviewed on 22 December 2026 against the problem statement, client brief, kickoff transcript, supplied TMS contract and release pack. This review covers a local single-process pilot.
+## Release checks on 27 December 2026
 
-## Findings and changes
+| Check | Result |
+| --- | --- |
+| [Public application](https://dellivery-ndr-rescue-03ox.onrender.com/) and [interactive demo](https://dellivery-ndr-rescue-03ox.onrender.com/demo) | Both loaded without credentials. The served JavaScript and CSS matched the local production build. The operations API rejected anonymous requests. |
+| [Service health](https://dellivery-ndr-rescue-03ox.onrender.com/api/health) | PostgreSQL reported healthy and evaluation was enabled. Both evaluator routes passed input and missing-session checks. The separate write-back results appear [below](#public-release-checks-on-26-december-2026). |
+| [Automated checks](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/52124468236) | The local suite passed 96 Python tests and five Worker tests. GitHub Actions passed the PostgreSQL and Docker Compose jobs. |
+| [Sample conversations](../README.md#verification) | The offline harness passed all 300 supplied cases with a simulated TMS. Real delivery outcomes require a separate pilot. |
+
+The dated notes below describe earlier versions of the pilot. Test counts and storage settings changed during development.
+
+## Findings and changes on 22 December 2026
 
 | Area | Finding | Change and evidence |
 |---|---|---|
@@ -13,7 +22,7 @@ Reviewed on 22 December 2026 against the problem statement, client brief, kickof
 | M5 Operations | Large queues were hard to navigate and some filters were incomplete. | Added paging and outcome filtering, refreshed the queue and detail views, and checked all 40 pages over HTTP. |
 | M6 Safety | An opted-out conversation could be reopened through operations controls. | STOP blocks further replies and resume. Tests cover operator takeover, the model vocabulary restriction, ambiguous requests and retry behavior. |
 
-## Evidence
+## Initial local checks on 22 December 2026
 
 - `python -m unittest discover -s tests` passed 40 tests. They include mocked timeouts, rate limits, a lost response, a restart and redacted model input.
 - `python scripts/evaluate.py` passed 300 of 300 supplied scenarios with a simulated TMS. The checks cover outcome, intended TMS action, first reply language, first intent for cases with messages, and date, slot or address details where applicable. The clock is fixed to a Tuesday so the sample offsets are service days. A separate test checks Sunday rejection.
@@ -77,7 +86,7 @@ This confirms call delivery for the Hindi demo. Spoken Hindi content has not bee
 
 ## Public release checks on 26 December 2026
 
-The [public repository](https://github.com/VineelKrishna/dellivery-ndr-rescue) and [live service](https://dellivery-ndr-rescue-03ox.onrender.com) were verified at revision `0fea878`. The [Linux CI run](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/51982464208) passed the Python tests, built the container and started Compose. The console, API checks, authentication and storage passed. A second health and API check passed after restart.
+The [public repository](https://github.com/VineelKrishna/dellivery-ndr-rescue) and [live service](https://dellivery-ndr-rescue-03ox.onrender.com) were accessible. The [Linux CI run](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/51982464208) passed the Python tests, built the container and started Compose. The console, API checks, authentication and storage passed. A second health and API check passed after restart.
 
 The deployed service returned HTTP 200 for health with evaluation enabled. Unauthenticated access to the operations dashboard API returned HTTP 401. The following checks used fresh sandbox tenants and synthetic shipments through both evaluator POST routes. Each outcome was independently read back from the TMS.
 
@@ -99,15 +108,13 @@ After deployment, health, frontend, operations authentication and evaluator rout
 
 ## Docker deployment on 27 December 2026
 
-- [x] Verify Docker deployment.
-
-The [Linux Docker Compose job](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/52048017615/job/160932129056) passed for `main` at `1c5dd23`. It validated the Compose configuration, built and started the container, checked writable SQLite and log files, restarted the service and repeated the release checks. Docker was unavailable on the local Windows machine.
+The [Linux Docker Compose job](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/52048017615/job/160932129056) validated the Compose configuration, built and started the container, checked writable SQLite and log files, restarted the service and repeated the release checks. Docker was unavailable on the local Windows machine.
 
 The deployed Render service passed a fresh HTTPS check for PostgreSQL health, the HTML page, compiled JavaScript and CSS, protected operations access and evaluator route handling. The check sent no customer messages or calls.
 
 ## PostgreSQL checks on 27 December 2026
 
-Revision `1c5dd23` added PostgreSQL operations storage. All 84 SQLite suite tests and 12 additional PostgreSQL API checks passed locally. Two independent HTTP server processes read the same 2,000 synthetic shipments, conversation ID, operator message and human takeover state from PostgreSQL 17. The [CI checks](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/52048017615) passed for PostgreSQL and Docker Compose.
+When PostgreSQL operations storage was introduced, all 84 SQLite suite tests and 12 additional PostgreSQL API checks passed locally. Two independent HTTP server processes read the same 2,000 synthetic shipments, conversation ID, operator message and human takeover state from PostgreSQL 17. The [CI checks](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/52048017615) passed for PostgreSQL and Docker Compose.
 
 Render started with Neon PostgreSQL in Singapore. The health endpoint reported `postgresql`. The console, operations access control and evaluator routes passed the release checks. Sandbox polling repopulates current shipments. Earlier temporary SQLite conversations were not migrated. Evaluator data and file logs still use local storage.
 

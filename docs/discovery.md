@@ -22,6 +22,6 @@ The optional voice pilot makes one outbound reminder call after an unanswered ch
 
 ## Risks and assumptions
 
-The TMS is paginated, rate-limited to 30 requests per minute, and may return intermittent 500 errors or lose a successful write response. Replaying an ambiguous write can cause a duplicate reschedule. The sandbox documents `Idempotency-Key`. Operations persist that stable key and reconcile ambiguous results against shipment state. Exact routes and auth are recorded in `data/tms-openapi.txt` and `docs/tms_contract.md`.
+The TMS is paginated, rate-limited to 30 requests per minute, and may return intermittent 500 errors or lose a successful write response. Replaying an ambiguous write can cause a duplicate reschedule. The service saves the `Idempotency-Key` and checks uncertain results against shipment state. The [TMS contract](tms_contract.md) lists the routes and authentication requirements.
 
 The supplied release pack contains 2,000 NDRs and 300 multilingual conversations. Its gold conversations are scenarios without live AWBs, so the local evaluator uses an offline fake TMS and synthetic shipment records; it does not mutate the hosted sandbox. Pincode serviceability is checked through the TMS before address writes. Messages and shipment fields contain personal data and require restricted access, TLS, encrypted production storage, redaction from prompts/logs, retention limits, and audited human access.

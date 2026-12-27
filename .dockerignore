@@ -14,7 +14,16 @@ logs/
 .git/
 frontend/node_modules/
 frontend/dist/
+frontend/static/
 frontend/*.tsbuildinfo
+# The image serves only the compiled frontend and Python application.
+demo/
+*Registration*.html
+*Registration*_files/
+docs/
+tests/
+scripts/
+*.md
 **/__pycache__/
 **/*.pyc
 *.docx
