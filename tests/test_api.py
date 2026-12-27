@@ -140,10 +140,13 @@ class APIContractTests(unittest.TestCase):
                 reply = first(customer + "/messages", {"text": "Please deliver tomorrow evening"})
             self.assertTrue(reply[1]["messages"])
             self.assertEqual("reattempt_scheduled", first(item)[1]["conversation"]["resolution"])
-            self.assertEqual(3, first("ops/dashboard")[1]["resolved_shipments"])
+            before = first("ops/dashboard")[1]
+            self.assertEqual(3, before["resolved_shipments"])
+            self.assertEqual((1, 8.0), (before["rescued_count"], before["cost_per_rescue"]))
             self.assertEqual(200, first("ops/sync", {})[0])
             self.assertEqual("delivered", first(item)[1]["shipment"]["status"])
-            self.assertEqual(2, first("ops/dashboard")[1]["rescued_count"])
+            after = first("ops/dashboard")[1]
+            self.assertEqual((2, 4.0), (after["rescued_count"], after["cost_per_rescue"]))
             self.assertEqual("pending", second(item)[1]["conversation"]["status"])
             self.assertEqual(200, first("end", {})[0])
             self.assertEqual(401, first(item)[0])
@@ -319,6 +322,24 @@ class APIContractTests(unittest.TestCase):
                 else:
                     self.assertEqual(503, status)
             self.assertEqual([], operations.mock_calls)
+
+    def test_operations_cost_requires_known_spend_and_confirmed_delivery(self):
+        isolated = api.Store(":memory:")
+        self.addCleanup(isolated.close)
+        with patch.object(api, "store", isolated):
+            def cost(spend):
+                with patch.object(api, "settings", replace(api.settings, pilot_cost_inr=spend)):
+                    status, dashboard = self.request("/api/ops/dashboard")
+                    self.assertEqual(200, status)
+                    return dashboard["cost_per_rescue"]
+
+            isolated.upsert_shipment({"awb": "PENDING", "status": "reattempt_scheduled"})
+            self.assertIsNone(cost(12.5))
+            for number in range(3):
+                isolated.upsert_shipment({"awb": f"DONE-{number}", "status": "delivered"})
+            self.assertIsNone(cost(None))
+            self.assertEqual(0.0, cost(0))
+            self.assertEqual(4.17, cost(12.5))
 
     def test_backend_health_and_fail_closed(self):
         expected = "postgresql" if os.environ.get("TEST_POSTGRES_URL") else "sqlite"

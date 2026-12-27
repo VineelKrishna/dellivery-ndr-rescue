@@ -12,7 +12,7 @@ A multilingual failed-delivery recovery service and operations console. The Pyth
 
 1. Select **DEMO-1001** and **Take over**. Send a reply as the operator. Open **Customer chat** and answer it. The agent stays paused while the operator has control.
 2. Select **Back to console** and **Resume AI**. Open **Customer chat** again, choose the suggested delivery slot and press send. Return to the console to inspect the resolution and timeline.
-3. Choose **Sync sample TMS**. The simulated courier reports delivery for the rescheduled shipment. Two additional Hindi and Tamil cases appear. Repeat sync to check that the queue has no duplicates.
+3. Choose **Sync sample TMS**. The simulated courier reports delivery for the rescheduled shipment. Under **Rescued rate**, the count increases from one to two deliveries and the illustrative cost falls from ₹8 to ₹4 per rescue. Two additional Hindi and Tamil cases appear. Repeat sync to check that the queue and cost remain unchanged.
 4. **Team queue** includes an address case awaiting human help. Try **STOP** in an active customer chat to test opt-out. **DEMO-1003** shows an example voice event. **Reset demo** restores the four starting shipments.
 
 Each page load starts a separate temporary session. Reloading starts over. Sessions last at most one hour and can end earlier if the service restarts or reaches capacity. The sandbox uses the regular conversation rules and a simulated TMS. It accepts valid pincodes except the sample rejection `999999`. The ₹8 total spend is illustrative. No customer, Gemini, Twilio, live shipment or evaluation session is involved.
@@ -177,7 +177,7 @@ The sandbox contract is recorded in `data/tms-openapi.txt`. The adapter uses bea
 | TMS_*_ROUTE | Documented sandbox route overrides, formatted METHOD:/path |
 | TMS_IDEMPOTENCY_HEADER / TMS_IDEMPOTENCY_CONFIRMED | Documented idempotent write header and confirmation |
 | LLM_BASE_URL / LLM_API_KEY / LLM_MODEL | Optional OpenAI-compatible chat completions endpoint; rules work without it |
-| PILOT_COST_INR | Optional total pilot spend divided by the count of TMS-confirmed deliveries |
+| PILOT_COST_INR | Enter the total verified spend in rupees for the shipments in the operations dashboard. Leave it blank when spend is unknown. The dashboard divides this total by confirmed deliveries and hides the amount until at least one delivery is confirmed. |
 | BRAND_RULES_JSON | Optional JSON object keyed by the TMS brand name |
 | REMINDER_AFTER_SECONDS | Delay before one persisted reminder is sent |
 | NDR_POLL_INTERVAL_SECONDS | TMS polling interval; set to 0 to disable background polling |

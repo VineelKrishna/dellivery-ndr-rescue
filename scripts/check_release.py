@@ -4,6 +4,7 @@ import json
 import re
 import sys
 import time
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -24,15 +25,32 @@ def request(url, body=None, expected=200, token="", html=False):
         headers["Authorization"] = "Bearer " + token
     data = json.dumps(body).encode() if body is not None else None
     req = Request(url, data=data, headers=headers)
+    method = req.get_method()
+    accepted = expected if isinstance(expected, tuple) else (expected,)
+    # Never log the request URL, error body or exception text. Sandbox checks
+    # carry a temporary key and a conversation identifier.
     try:
-        response = build_opener(NoRedirect()).open(req, timeout=120)
-    except HTTPError as error:
-        response = error
-    with response:
-        if response.status not in (expected if isinstance(expected, tuple) else (expected,)):
-            raise SystemExit(f"{req.get_method()} failed with HTTP {response.status}, expected {expected}")
-        raw = response.read()
-        return raw.decode() if html else json.loads(raw)
+        try:
+            response = build_opener(NoRedirect()).open(req, timeout=120)
+        except HTTPError as error:
+            response = error  # Auth and validation checks expect some 4xx responses.
+        with response:
+            status = response.status
+            if status not in accepted:
+                raise SystemExit(f"{method} failed with HTTP {status}, expected {expected}")
+            raw = response.read()
+    except (OSError, HTTPException) as exc:
+        raise SystemExit(f"{method} request failed ({type(exc).__name__})") from None
+    try:
+        if html:
+            return raw.decode()
+        result = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        kind = "UTF-8 text" if html else "JSON"
+        raise SystemExit(f"{method} returned HTTP {status} with invalid {kind}") from None
+    if not isinstance(result, dict):
+        raise SystemExit(f"{method} returned HTTP {status}, expected a JSON object")
+    return result
 
 
 def check(base, sandbox=False, light=False):
