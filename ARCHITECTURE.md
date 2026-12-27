@@ -25,7 +25,7 @@ flowchart LR
 
     App -->|NDR pages and shipment reads| TMS
     Browser -->|Protected operations API| App
-    Reviewer -->|Read-only synthetic demo| App
+    Reviewer -->|Public demo or reviewer sign-in| App
     Customer -->|Private conversation link| App
     Evaluator[Evaluator] -->|Evaluation API| App
     App --> Agent
@@ -222,7 +222,8 @@ An unresolved write can block a new incident on the same AWB. For example, if th
 
 ## Boundaries and safety
 
-- Operations API routes require a bearer token. `OPS_API_TOKEN` grants operator access. A distinct `REVIEWER_API_TOKEN` grants read-only access to built-in synthetic shipments, conversations, and aggregate demo metrics. Reviewer requests do not read operations records or call the TMS. Reviewers cannot sync, write replies, take over or resume conversations, or retrieve customer chat links. If a token is unset, its access level is unavailable.
+- The [public reviewer page](README.md#test-logins) at `/demo` reads only `GET /api/demo/dashboard`, `GET /api/demo/shipments` and `GET /api/demo/shipments/{demo_awb}`. The handler reads four built-in samples from [reviewer_demo.py](app/reviewer_demo.py). It rejects POST requests and never looks up an unknown shipment in the operations database.
+- Every `/api/ops/` request requires a bearer token. `OPS_API_TOKEN` grants operator access. A distinct, optional `REVIEWER_API_TOKEN` grants a reviewer session with the same sample data as the public demo. Both reviewer paths share one read-only handler. Neither can sync the TMS, send replies, take over or resume conversations, or retrieve customer chat links.
 - Customer chat links use unguessable conversation IDs as bearer access. Treat each link as private. Evaluator IDs are resolved through evaluator sessions and cannot be used with customer chat routes.
 - [`EvaluationRegistry`](app/main.py) clears the operations database URL and service TMS key from evaluator settings. Its file names use a digest of the TMS base URL and supplied key. Use a separate sandbox tenant for evaluation because sharing a TMS tenant can still affect the same remote shipments.
 - Request and application logs avoid message bodies, API keys, and shipment identifiers. Shipment and chat data remain sensitive information in the database.
