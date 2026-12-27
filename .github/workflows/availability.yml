@@ -1,0 +1,52 @@
+name: Check live evaluator
+on:
+  workflow_dispatch:
+  schedule:
+    # UTC. Stagger checks away from the top of the hour.
+    - cron: '6,16,26,36,46 * * 1,12 *'
+    - cron: '56 * * 1,12 *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-evaluator
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      # Cron has no year field. Expired scheduled runs must never contact Render.
+      - name: Check the evaluation deadline in India
+        id: window
+        run: |
+          if [[ "${{ github.event_name }}" == workflow_dispatch || $(TZ=Asia/Kolkata date +%Y%m%d) -le 20270131 ]]; then
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.window.outputs.active == 'true'
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Verify public UI, workers, access control and evaluation routes
+        if: steps.window.outputs.active == 'true'
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          args=()
+          # Full storage check once an hour and on manual dispatch.
+          if [[ "$SCHEDULE" == '6,16,26,36,46 * * 1,12 *' ]]; then
+            args+=(--light)
+          fi
+          for attempt in 1 2; do
+            if python3 scripts/check_release.py https://dellivery-ndr-rescue-03ox.onrender.com "${args[@]}"; then
+              exit 0
+            fi
+            if [[ "$attempt" == 1 ]]; then
+              echo "::warning::Retrying the deployment check after a possible cold start."
+              sleep 12
+            fi
+          done
+          exit 1

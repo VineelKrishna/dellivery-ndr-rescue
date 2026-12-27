@@ -295,6 +295,15 @@ Run `python scripts/check_release.py https://YOUR-SERVICE.onrender.com` to verif
 
 The free Render filesystem is temporary. Any SQLite databases and local logs can disappear on restart or spin-down. PostgreSQL operations history survives application redeploys. See [Render free service limitations](https://render.com/docs/free).
 
+### Availability through January 31, 2027
+
+The [live evaluator monitor](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/workflows/availability.yml) schedules a check every ten minutes through January 31 inclusive (India time). Open a run to see first-response latency and failures. **Run workflow** requests a full check. Automatic checks stop contacting the service after the deadline. The workflow has read-only repository access and needs no application secrets.
+
+* Frequent checks use `/api/live` to verify the web server, reminder thread, polling thread and evaluation flag. They also fetch the sign-in and demo HTML, verify that the operations dashboard rejects anonymous access, and send invalid inputs to both evaluator routes. They create no shipments, conversations, model requests or calls.
+* The hourly and manual checks also query `/api/health` to verify storage. Run `python scripts/check_release.py https://dellivery-ndr-rescue-03ox.onrender.com --light` for a check that leaves idle PostgreSQL asleep. Set the Render health check path to `/api/live` after upgrading an existing service.
+* [GitHub can delay or drop scheduled runs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule). [Render Free](https://render.com/docs/free) can sleep after 15 idle minutes and take about a minute to wake. A continuously running service would use 744 of the workspace's 750 included hours in January. Check workspace usage before adding other services.
+* Keep automatic voice calls off and use manual **Sync TMS** on this free deployment. Frequent dashboard refreshes, database probes or polling can consume [Neon compute](https://neon.com/docs/introduction/plans). Close the operations dashboard when idle. The worker checks persisted operations reminders after waking and skips conversations that already received a reminder or a reply. Sleeping delays delivery. Evaluator sessions and temporary demos can end on restart.
+
 ## Known limits
 
 - Use one service tenant per operations database. Evaluator credentials must be supplied again after restart. Historical rows from before the database split stay in place.

@@ -1,7 +1,7 @@
 import json
 import tempfile
 from unittest.mock import patch
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 import unittest
 from urllib.error import HTTPError
 from pathlib import Path
@@ -160,7 +160,6 @@ class AgentTests(unittest.TestCase):
 
     def test_reminder_is_sent_at_most_once(self):
         cid = self.start("A-7")
-        from datetime import datetime, timedelta, timezone
         due = (datetime.now(timezone.utc) - timedelta(seconds=2)).isoformat(timespec="seconds")
         self.store.update_conversation(cid, reminder_due_at=due)
         conversation = self.store.get_conversation(cid)
@@ -168,6 +167,37 @@ class AgentTests(unittest.TestCase):
         self.assertFalse(self.agent.send_reminder(conversation))
         reminders = [e for e in self.store.list_events("A-7") if e["kind"] == "reminder_sent"]
         self.assertEqual(1, len(reminders))
+
+    def test_idle_worker_skips_queries_until_earliest_deadline(self):
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        later = self.start("LATER")
+        first = self.start("FIRST")
+        self.store.update_conversation(first, reminder_due_at=(now + timedelta(seconds=30)).isoformat())
+        with patch("app.agent.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            self.assertEqual(0, self.agent.reminder_tick())
+            with patch.object(self.store, "_connect", side_effect=AssertionError("idle database query")):
+                for second in range(1, 30):
+                    clock.now.return_value = now + timedelta(seconds=second)
+                    self.assertEqual(0, self.agent.reminder_tick())
+            clock.now.return_value = now + timedelta(seconds=30)
+            self.assertEqual(1, self.agent.reminder_tick())
+        self.assertTrue(self.store.get_conversation(first)["reminder_sent"])
+        self.assertFalse(self.store.get_conversation(later)["reminder_sent"])
+
+    def test_new_reminder_after_empty_scan_and_failed_read(self):
+        self.settings.reminder_after_seconds = 2
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        with patch("app.agent.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            self.assertEqual(0, self.agent.reminder_tick())
+            self.start("NEW")
+            clock.now.return_value = now + timedelta(seconds=2)
+            with patch.object(self.store, "due_reminders", side_effect=OSError("temporary failure")):
+                with self.assertRaises(OSError):
+                    self.agent.reminder_tick()
+            self.assertEqual(1, self.agent.reminder_tick())
+            self.assertEqual(0, self.agent.reminder_tick())
 
     def test_legacy_cod_yes_requires_a_new_payment_question(self):
         self.store.upsert_shipment({"awb": "OLD", "reason_code": "COD_NOT_READY"})

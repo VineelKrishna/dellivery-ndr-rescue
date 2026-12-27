@@ -6,7 +6,7 @@ services:
     region: singapore
     branch: main
     dockerfilePath: ./Dockerfile
-    healthCheckPath: /api/health
+    healthCheckPath: /api/live
     autoDeployTrigger: "off"
     envVars:
       - key: APP_ENV

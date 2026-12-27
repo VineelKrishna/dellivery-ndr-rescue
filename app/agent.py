@@ -274,6 +274,7 @@ class Agent:
         self.tms_factory = tms_factory
         self.settings = settings
         self._model_retry_at = 0.0
+        self._next_reminder_scan = None
         self.voice = VoiceFallback(store, getattr(settings, "voice", None), tms_factory)
 
     def _policy(self, awb):
@@ -853,6 +854,19 @@ class Agent:
             return [reply]
         return [self._reply(conversation, self._t(conversation, "irrelevant"), intent)]
 
+    def reminder_tick(self):
+        """Scan on startup and at the next deadline, allowing idle databases to sleep."""
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        if self._next_reminder_scan is not None and now < self._next_reminder_scan:
+            return 0
+        sent = self.send_due_reminders()
+        due = self.store.next_reminder_due()
+        # New conversations get the same configured delay from creation. Recheck
+        # by then even if this scan saw no jobs, and reconcile at least hourly.
+        deadline = now + timedelta(seconds=min(3600, self.settings.reminder_after_seconds))
+        self._next_reminder_scan = min(deadline, datetime.fromisoformat(due)) if due else deadline
+        return sent
+
     def send_due_reminders(self):
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         return sum(self.send_reminder(conversation) for conversation in self.store.due_reminders(now))
@@ -874,7 +888,7 @@ def reminder_loop(agent, stop_event, evaluation_agents):
     while not stop_event.wait(1.0):
         for current in (agent, *evaluation_agents()):
             try:
-                current.send_due_reminders()
+                current.reminder_tick()
             except Exception:
                 # Retry on the next tick without logging customer text or credentials.
                 continue

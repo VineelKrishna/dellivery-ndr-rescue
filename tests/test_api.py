@@ -308,6 +308,18 @@ class APIContractTests(unittest.TestCase):
         self.assertEqual(200, status)
         self.assertGreaterEqual(dashboard["total_ndr_shipments"], 1)
 
+    def test_liveness_checks_workers_without_touching_operations_storage(self):
+        with patch.object(api, "store") as operations, patch.object(api, "_reminder_thread") as reminders, \
+                patch.object(api, "_poll_thread") as poll:
+            for workers in ((True, True), (False, True), (True, False)):
+                reminders.is_alive.return_value, poll.is_alive.return_value = workers
+                status, data = self.request("/api/live", authorization=None)
+                if all(workers):
+                    self.assertEqual((200, {"status": "ok", "eval_enabled": True}), (status, data))
+                else:
+                    self.assertEqual(503, status)
+            self.assertEqual([], operations.mock_calls)
+
     def test_backend_health_and_fail_closed(self):
         expected = "postgresql" if os.environ.get("TEST_POSTGRES_URL") else "sqlite"
         self.assertEqual(expected, self.request("/api/health")[1]["storage"])
@@ -315,6 +327,25 @@ class APIContractTests(unittest.TestCase):
             self.assertEqual((503, {"status": "unavailable"}), self.request("/api/health"))
         with self.assertRaises(ValueError):
             api.Store(api.store.path, database_url="mysql://invalid")
+
+    def test_overdue_reminders_recover_once_after_sleep(self):
+        stamp = "2001-01-01T00:00:00+00:00"
+        cid = self.create_conversation("WAKE-DUE")
+        api.store.update_conversation(cid, reminder_due_at=stamp)
+        for role in ("operator", "customer"):
+            responded = self.create_conversation("WAKE-" + role)
+            api.store.update_conversation(responded, reminder_due_at=stamp)
+            api.store.add_message(responded, role, "already handled")
+        for count in (1, 0):
+            with self.subTest(expected=count):
+                reopened = api.Store(api.store.path, database_url=api.settings.database_url)
+                try:
+                    restarted = api.Agent(reopened, api.client_for, api.settings)
+                    self.assertEqual(count, restarted.reminder_tick())
+                    self.assertNotEqual(stamp, reopened.next_reminder_due())
+                finally:
+                    reopened.close()
+        self.assertEqual(1, sum(m["intent"] == "reminder" for m in api.store.list_messages(cid)))
 
     def test_reopen_preserves_history_order_and_idempotency(self):
         row = {"awb": "PERSIST", "customer_name": "Kiran", "attempt_no": 1, "ndr_reason": "Address Issue"}

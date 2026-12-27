@@ -623,9 +623,19 @@ class Store:
                     "average_resolution_seconds": round(avg) if avg is not None else None,
                     "pending_conversations": pending, "rto_count": rto}
 
+    _REMINDER_FILTER = """status='pending' AND opted_out=0 AND human_owned=0
+                          AND reminder_sent=0 AND reminder_due_at IS NOT NULL
+                          AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id=conversations.id
+                                          AND role IN ('customer','operator'))"""
+
+    def next_reminder_due(self):
+        with self._connect() as con:
+            row = con.execute("SELECT MIN(reminder_due_at) AS due FROM conversations WHERE "
+                              + self._REMINDER_FILTER).fetchone()
+            return row["due"]
+
     def due_reminders(self, now: str):
         with self._connect() as con:
-            rows = con.execute("""SELECT * FROM conversations WHERE status='pending' AND opted_out=0 AND human_owned=0
-                                  AND reminder_sent=0 AND reminder_due_at IS NOT NULL AND reminder_due_at<=?
-                                  AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id=conversations.id AND role='customer')""", (now,)).fetchall()
+            rows = con.execute("SELECT * FROM conversations WHERE " + self._REMINDER_FILTER
+                               + " AND reminder_due_at<=?", (now,)).fetchall()
             return [self._conversation_dict(r) for r in rows]

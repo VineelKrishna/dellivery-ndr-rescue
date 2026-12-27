@@ -61,6 +61,10 @@ The deployed Render service uses Neon PostgreSQL for operations and customer cha
 
 If PostgreSQL initialization fails, startup stops. The service never switches to an empty SQLite database on a connection error. Once running, `GET /api/health` reports the operations backend in `storage` and returns HTTP 503 if the operations store is unavailable.
 
+Render and Docker use `GET /api/live` to check the HTTP process and the reminder and polling threads without waking PostgreSQL. The [deployment monitor](.github/workflows/availability.yml) checks these workers, the UI entry points, the authentication boundary and evaluator routing every ten minutes during the review period. Hourly and manual checks include database health. A live thread can still be blocked or encounter an upstream error. These checks cannot establish that the TMS will accept a write.
+
+The reminder worker checks each agent's clock once per second. It scans storage on the first tick after startup, then waits until the earliest pending deadline, the configured delay for newly created conversations, or one hour, whichever comes first. Failed scans retry on the next tick. The conditional update in `Store.record_reminder` rechecks eligibility before saving a message. Recovery covers retained operations data and cannot recover an evaluator file lost during spin-down.
+
 Changing backends does not migrate history. A TMS sync imports current incidents but cannot reconstruct earlier chat messages or operator actions. See [persistent storage setup](README.md#persistent-operations-storage).
 
 ## Request and write flow

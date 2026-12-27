@@ -3,6 +3,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -29,28 +30,39 @@ def request(url, body=None, expected=200, token="", html=False):
         response = error
     with response:
         if response.status not in (expected if isinstance(expected, tuple) else (expected,)):
-            raise SystemExit(f"{req.method} failed with HTTP {response.status}, expected {expected}")
+            raise SystemExit(f"{req.get_method()} failed with HTTP {response.status}, expected {expected}")
         raw = response.read()
         return raw.decode() if html else json.loads(raw)
 
 
-def check(base, sandbox=False):
+def check(base, sandbox=False, light=False):
     origin = urlsplit(base)
     local = origin.hostname in {"localhost", "127.0.0.1", "::1"}
     if (not origin.hostname or origin.username or origin.password or origin.path or origin.query or origin.fragment
             or not (origin.scheme == "https" or (local and origin.scheme == "http"))):
         raise SystemExit("Use an HTTPS deployment origin or a loopback test address.")
-    health = request(base + "/api/health")
-    if health.get("status") != "ok" or health.get("eval_enabled") is not True:
-        raise SystemExit("The service must be healthy with evaluation enabled.")
-    if 'id="root"' not in request(base + "/", html=True):
-        raise SystemExit("Missing console entry point")
+    started = time.monotonic()
+    live = request(base + "/api/live")
+    elapsed = time.monotonic() - started
+    if live.get("status") != "ok" or live.get("eval_enabled") is not True:
+        raise SystemExit("Workers must be running with evaluation enabled.")
+    print(f"Workers and evaluator enabled. First response took {elapsed:.2f}s.", flush=True)
+    if elapsed > 10:
+        print("::warning::Slow first response. Check for a Render cold start.")
+    if not light:
+        health = request(base + "/api/health")
+        if health.get("status") != "ok" or health.get("eval_enabled") is not True:
+            raise SystemExit("The service must be healthy with evaluation enabled.")
+        print(f"Storage check passed ({health.get('storage')}).", flush=True)
+    for page in ("/", "/demo"):
+        if 'id="root"' not in request(base + page, html=True):
+            raise SystemExit(f"Missing console entry point at {page}")
     request(base + "/api/ops/dashboard", expected=401)
     start = base + "/api/eval/conversations"
     request(start, {}, expected=400)
     request(start + "/missing/messages", {"text": "hello"}, expected=404)
-    print("Health, frontend, access control and evaluation route checks passed.", flush=True)
-    if local:
+    print("Console, demo, access control and evaluation route checks passed.", flush=True)
+    if local and not light:
         sys.path.insert(0, str(ROOT))
         from app.config import settings
         if settings.ops_api_token:
@@ -83,6 +95,8 @@ def check(base, sandbox=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("origin")
-    parser.add_argument("--sandbox", action="store_true", help="Create a disposable sandbox tenant and NDR")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sandbox", action="store_true", help="Create a disposable sandbox tenant and NDR")
+    mode.add_argument("--light", action="store_true", help="Skip storage and local login for frequent checks")
     args = parser.parse_args()
-    check(args.origin.rstrip("/"), args.sandbox)
+    check(args.origin.rstrip("/"), args.sandbox, args.light)

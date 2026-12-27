@@ -396,6 +396,11 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         try:
+            if path == "/api/live":
+                # Frequent platform probes should not activate idle PostgreSQL.
+                if not _reminder_thread.is_alive() or not _poll_thread.is_alive():
+                    return self._send(503, {"status": "unavailable"})
+                return self._send(200, {"status": "ok", "eval_enabled": settings.eval_enabled})
             if path == "/api/health":
                 if not store.healthy():
                     return self._send(503, {"status": "unavailable"})
