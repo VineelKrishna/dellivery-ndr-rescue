@@ -141,6 +141,10 @@ function App() {
       {error && <div role="alert">{error}</div>}
       <button className="primary-button" disabled={checking}>{checking ? 'Verifying…' : 'Sign in'}</button>
       <small>Access ends when you sign out or reload this page.</small>
+      {window.location.pathname === '/' && <div className="demo-entry">
+        <a className="outline-button" href="/demo">Open reviewer demo</a>
+        <small>Explore four sample shipments. Read only, no token needed.</small>
+      </div>}
     </form>
   </main>;
 }
@@ -189,6 +193,7 @@ function OperatorMenu({side, paused, toggle, signOut, updated, role}: {
 
 function Operations({token, role, signOut}: {token: string; role: AccessRole; signOut: (expired?: boolean) => void}) {
   const readOnly = role === 'reviewer';
+  const readBase = readOnly && !token ? '/api/demo' : '/api/ops';
   const [metrics, setMetrics] = useState(emptyMetrics);
   const [shipments, setShipments] = useState<Shipment[]>([]);
   const [selected, setSelected] = useState<string>('');
@@ -250,8 +255,8 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
     if (reason) params.set('reason', reason);
     if (status) params.set('status', status);
     const [dash, list] = await Promise.all([
-      api<Metrics>('/api/ops/dashboard'),
-      api<{ items: Shipment[]; total: number }>('/api/ops/shipments?' + params.toString()),
+      api<Metrics>(readBase + '/dashboard'),
+      api<{ items: Shipment[]; total: number }>(readBase + '/shipments?' + params.toString()),
     ]);
     if (request !== requests.list) return false;
     setUpdated(new Date().toLocaleTimeString());
@@ -305,7 +310,7 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
   async function openShipment(awb: string) {
     const request = ++requests.detail;
     try {
-      const value = await api<Detail>('/api/ops/shipments/' + encodeURIComponent(awb));
+      const value = await api<Detail>(readBase + '/shipments/' + encodeURIComponent(awb));
       if (request === requests.detail) setDetail(value);
     } catch (e) {
       setError((e as Error).message);
@@ -425,7 +430,6 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
         <header className="topbar">
           <div className="breadcrumb"><span>Operations</span><b>/</b><strong>NDR rescue</strong></div>
           <div className="top-actions">
-            {readOnly && <span className="reviewer-badge">Synthetic reviewer demo · read only</span>}
             <span className="sync-state"><span className={'live-dot' + (paused || error ? ' inactive' : '')} /> {error ? "Check connection" : loading ? "Connecting" : paused ? "Paused" : "Auto-refresh"}</span>
             <OperatorMenu {...menu} />
           </div>
@@ -434,8 +438,9 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
           <div className="page-heading">
             <div>
               <h1>Failed deliveries</h1>
-              <p>Resolve NDRs before they become returns to origin.</p>
+              {!readOnly && <p>Resolve NDRs before they become returns to origin.</p>}
             </div>
+            {readOnly && <span className="reviewer-badge">Synthetic reviewer demo · read only</span>}
             {!readOnly && <button className="primary-button" disabled={busy} onClick={() => void syncTms()}>
               <span className="button-icon">↻</span>{busy ? 'Working…' : 'Sync TMS'}
             </button>}
@@ -534,7 +539,7 @@ function Operations({token, role, signOut}: {token: string; role: AccessRole; si
                       {item.voice_status && <div className={'voice-label ' + voiceTone(item.voice_status)}>Call · {voiceLabel(item.voice_status)}</div>}
                       <div className="row-meta"><span>AWB {item.awb}</span><span>{item.pincode || 'Pincode unavailable'}</span></div>
                     </button>
-                  )) : search || reason || status || resolution || voice ? <div className="empty-state">{voice ? 'No matching voice calls' : 'No matching shipments'} <button className="outline-button" onClick={() => showQueue('')}>Clear filters</button></div> : readOnly ? <div className="empty-state"><h3>No shipments to preview</h3><p>The reviewer view will show queue data after an operator loads the dashboard.</p></div> : <EmptyQueue onSync={() => void syncTms()} />}
+                  )) : search || reason || status || resolution || voice ? <div className="empty-state">{voice ? 'No matching voice calls' : 'No matching shipments'} <button className="outline-button" onClick={() => showQueue('')}>Clear filters</button></div> : readOnly ? <div className="empty-state"><h3>Demo unavailable</h3><p>Refresh the queue to reload the sample shipments.</p></div> : <EmptyQueue onSync={() => void syncTms()} />}
               </div>
             </div>
 
@@ -906,6 +911,11 @@ function eventTitle(kind: string) {
 }
 
 const chatMatch = window.location.pathname.match(/^\/chat\/([^/]+)$/);
+const demo = /^\/demo\/?$/.test(window.location.pathname);
 createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>{chatMatch ? <CustomerChat conversationId={decodeURIComponent(chatMatch[1])} /> : <App />}</React.StrictMode>,
+  <React.StrictMode>
+    {chatMatch ? <CustomerChat conversationId={decodeURIComponent(chatMatch[1])} />
+      : demo ? <Operations token="" role="reviewer" signOut={() => window.location.replace('/')} />
+      : <App />}
+  </React.StrictMode>,
 );

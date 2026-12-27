@@ -73,6 +73,27 @@ class APIContractTests(unittest.TestCase):
             self.assertEqual(401, self.request("/api/ops/sync", "POST", {})[0])
             self.assertEqual(200, self.request("/api/health")[0])
 
+    def test_public_demo_and_reviewer_are_read_only_and_isolated(self):
+        with patch.object(api, "settings", replace(api.settings, reviewer_api_token="test-reviewer")), \
+                patch.object(api, "store") as operations:
+            for prefix, auth in (("/api/demo", None), ("/api/ops", "Bearer test-reviewer")):
+                with self.subTest(prefix=prefix):
+                    def get(resource):
+                        return self.request(prefix + resource, authorization=auth)
+
+                    self.assertEqual(4, get("/dashboard")[1]["total_ndr_shipments"])
+                    self.assertEqual(["DEMO-1001", "DEMO-1002", "DEMO-1003", "DEMO-1004"],
+                                     [item["awb"] for item in get("/shipments")[1]["items"]])
+                    self.assertEqual(1, get("/shipments?voice=completed")[1]["total"])
+                    status, detail = get("/shipments/DEMO-1003")
+                    self.assertEqual(200, status)
+                    self.assertTrue(detail["timeline"])
+                    self.assertNotIn("chat_origin", detail)
+                    self.assertEqual(404, get("/shipments/DEMO-9999")[0])
+                    self.assertEqual(403, get("/shipments/PRIVATE-1")[0])
+                    self.assertEqual(403, self.request(prefix + "/sync", "POST", {}, auth)[0])
+            self.assertEqual([], operations.mock_calls)
+
     def test_eval_isolated_from_operations_other_keys_and_customer_chat(self):
         awb = "API-1"
         ops = self.create_conversation(awb)
