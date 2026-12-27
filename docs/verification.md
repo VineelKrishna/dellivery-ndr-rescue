@@ -119,7 +119,11 @@ The live reviewer sandbox accepted a human takeover, an operator message and a c
 
 The [release checker and application tests](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/52099301959) passed on GitHub, including Docker Compose and PostgreSQL checks. Render returned healthy storage, rejected anonymous operations requests and handled the evaluator probes. Automatic calls remained disabled. Operations spend was unset, so the sandbox demonstration does not establish an actual pilot cost.
 
-The [manual GitHub monitor run](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/52097356953) succeeded. No automatic run appeared in the first three hours. One later request took 17.64 seconds to receive its first response. The full check then passed. A separate Cloudflare schedule was added for the public liveness route. The Worker rejects visitor-triggered probes. Local tests cover failures and the January 31 deadline.
+The [manual GitHub monitor run](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/runs/52097356953) succeeded. No automatic run appeared in the first three hours. One later request took 17.64 seconds to receive its first response. The full check then passed.
+
+The separate Cloudflare schedule checks only `/api/live`. At 20:01 IST, the scheduled request returned HTTP 502. A direct check then passed after 13.66 seconds. Cloudflare's preview reached the evaluator successfully. The updated Worker retries a temporary failure once after 30 seconds. Its public route returns 404 without contacting Render. All five [Worker tests](../tests/availability_worker.test.mjs) passed locally, including the retry limit and the February 1 midnight IST cutoff.
+
+At 20:11:03 IST, the production cron trigger logged `Evaluator online` on the first attempt. This confirms one successful automatic check. It does not establish continuous uptime or verify database health.
 
 ## Limits
 
