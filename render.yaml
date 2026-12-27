@@ -27,3 +27,5 @@ services:
         value: "false"
       - key: OPS_API_TOKEN
         generateValue: true
+      - key: REVIEWER_API_TOKEN
+        generateValue: true

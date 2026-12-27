@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from app.agent import Agent, reminder_loop
+from app import reviewer_demo
 from app.config import settings
 from app.incidents import incident_id, merge_case, older_than
 from app.logging_setup import configure_logging
@@ -203,11 +204,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _ops_auth(self):
         expected = settings.ops_api_token
-        if not expected:
-            raise PermissionError("Operations API token is not configured")
         scheme, _, token = self.headers.get("Authorization", "").partition(" ")
-        if scheme.lower() != "bearer" or not secrets.compare_digest(token.encode(), expected.encode()):
-            raise PermissionError("Operations authorization required")
+        if scheme.lower() == "bearer":
+            supplied = token.encode()
+            if expected and secrets.compare_digest(supplied, expected.encode()):
+                return "operator"
+            reviewer = settings.reviewer_api_token
+            if reviewer and secrets.compare_digest(supplied, reviewer.encode()):
+                return "reviewer"
+        raise PermissionError("Access token is invalid or not configured")
 
     def _static(self, path):
         root = Path(os.getenv("STATIC_DIR", str(Path(__file__).resolve().parent.parent / "frontend" / "dist"))).resolve()
@@ -247,10 +252,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(503, {"status": "unavailable"})
                 return self._send(200, {"status": "ok", "eval_enabled": settings.eval_enabled,
                                         "storage": store.backend})
-            if path.startswith("/api/ops/"):
-                self._ops_auth()
+            role = self._ops_auth() if path.startswith("/api/ops/") else ""
             if path == "/api/ops/session":
-                return self._send(200, {"authorized": True})
+                session = {"authorized": True}
+                if role == "reviewer":
+                    session["role"] = "reviewer"
+                return self._send(200, session)
+            reviewer_detail_match = re.fullmatch(r"/api/ops/shipments/(DEMO-[0-9]{4})", path)
+            if role == "reviewer" and path not in {"/api/ops/dashboard", "/api/ops/shipments"} and not reviewer_detail_match:
+                return self._send(403, {"error": "Reviewer access is read-only"})
             chat_match = re.fullmatch(r"/api/chat/conversations/([^/]+)", path)
             if chat_match:
                 conversation = store.get_conversation(unquote(chat_match.group(1)))
@@ -265,12 +275,22 @@ class Handler(BaseHTTPRequestHandler):
                     "shipment": {"awb": conversation["awb"], "ndr_reason": store.conversation_reason(conversation)},
                 })
             if path == "/api/ops/dashboard":
+                if role == "reviewer":
+                    return self._send(200, reviewer_demo.dashboard())
                 return self._send(200, store.dashboard(settings.pilot_cost_inr))
             if path == "/api/ops/shipments":
                 params = parse_qs(parsed.query)
                 page = params.get("page", ["1"])[0]
                 if not re.fullmatch(r"[1-9][0-9]{0,5}", page):
                     return self._send(400, {"error": "Invalid page"})
+                if role == "reviewer":
+                    return self._send(200, reviewer_demo.list_shipments(
+                        offset=(int(page) - 1) * 50,
+                        voice=params.get("voice", [""])[0],
+                        resolution=params.get("resolution", [""])[0],
+                        reason=(params.get("reason") or [""])[0],
+                        status=params.get("status", [""])[0],
+                    ))
                 rows = store.list_shipments(
                     offset=(int(page) - 1) * 50,
                     voice=params.get("voice", [""])[0],
@@ -282,7 +302,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, rows)
             match = re.fullmatch(r"/api/ops/shipments/([^/]+)", path)
             if match:
-                result = store.shipment_detail(unquote(match.group(1)))
+                awb = unquote(match.group(1))
+                if role == "reviewer":
+                    result = reviewer_demo.shipment_detail(awb)
+                    return self._send(200 if result else 404, result or {"error": "Shipment not found"})
+                result = store.shipment_detail(awb)
                 if result:
                     result["chat_origin"] = settings.public_chat_base_url
                 return self._send(200 if result else 404, result or {"error": "Shipment not found"})
@@ -297,7 +321,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             if path.startswith("/api/ops/"):
-                self._ops_auth()
+                role = self._ops_auth()
+                if role == "reviewer":
+                    return self._send(403, {"error": "Reviewer access is read-only"})
             body = self._body()
             if path == "/api/eval/conversations":
                 if not settings.eval_enabled:
