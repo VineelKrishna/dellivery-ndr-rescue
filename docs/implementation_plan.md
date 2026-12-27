@@ -1,29 +1,33 @@
 # Dellivery NDR Rescue implementation plan
 
-## Local pilot status
+## Pilot status
 
-The single-process pilot is implemented. The existing Python HTTP server and SQLite store keep the build runnable with the available dependencies. The React bundle is served from the same origin. Polling and reminders run in the server process. A guard serializes changes for each shipment. SQLite transactions commit operation status, resolution and confirmation events together. On startup, interrupted writes are checked against the TMS before any new work begins.
+The pilot runs one Python service with a React console. The Render deployment stores operations data in Neon PostgreSQL. Local and Docker Compose installations default to SQLite. Both support the same shipment and conversation workflows. See the [architecture diagrams and storage guide](../ARCHITECTURE.md#storage-and-restart-behavior).
 
 The console pages through all shipments in groups of 50. It refreshes the active conversation every four seconds and the queue every 20 seconds. Each TMS sync also refreshes up to five eligible resolved shipments. Brand policies and total pilot cost are optional settings. See the README for commands and deployment limits.
 
 ## 1. System architecture
 
-Use a small Python service with a persistent SQLite store for a self-contained local pilot. The store schema is designed for a future PostgreSQL migration, but no PostgreSQL adapter is implemented. A typed React/TypeScript operations console calls JSON APIs on the service. A TMS adapter owns all external reads and writes. The service exposes the required evaluation routes behind an environment flag. Docker Compose describes production-like service packaging; local startup does not require Docker.
+The HTTP server serves the React bundle, customer chat and JSON APIs from one origin. It runs polling, reminders and optional voice calls in background threads. The TMS adapter handles shipment reads and writes. The evaluation routes require `EVAL_ENABLED=true`.
 
-Data flow: TMS NDR polling or evaluator request → shipment normalization → persisted conversation and timeline → deterministic state machine with optional structured LLM intent classification → validated outcome → one TMS operation → validated response or read-after-write reconciliation → customer confirmation and operator timeline.
+Operations and evaluation use the same conversation logic with separate stores. For each new incident, the agent saves the shipment, conversation, opening message and incident marker in one transaction. After a customer reply, it validates the requested action and confirms the TMS result before reporting success.
 
 ## 2. Backend architecture and API contracts
 
-Separate the HTTP server, configuration, persistence, conversation rules, and TMS adapter. Preserve exactly:
+The [evaluation API](../README.md#evaluation-api) exposes two routes.
 
 - POST /api/eval/conversations: {awb, tms_api_key} → {conversation_id, messages:[{text}]}
 - POST /api/eval/conversations/{id}/messages: {text} → {messages:[{text}]}
 
-The second route blocks until any required TMS action has returned or been reconciled. Add read APIs for health, dashboard metrics, filtered shipments, shipment detail/timeline, and takeover/resume; add a protected sync endpoint for TMS NDR polling. Validate all request bodies, bound message sizes, and protect operations routes with an optional bearer token.
+The second route waits for the agent to finish processing the message. If a TMS write remains uncertain after reconciliation, the agent flags it for review. Operations routes require a bearer token. Only operators can sync the TMS, take over a conversation, reply or resume automation.
 
 ## 3. Database schema and data models
 
-Persist normalized shipments, conversations, messages, per-shipment events, and TMS operations. Conversations carry language, state, status, opt-out, human ownership, reminder due/sent markers, resolution, and timestamps. Operations have a unique deterministic key, action, redacted-safe metadata, and started/confirmed/failed/unknown status. Keep customer text only where it is needed for the conversation console; never copy it to application logs. Store the evaluator's TMS key in process memory only, or use a production secret manager; never persist it in SQLite.
+[`Store`](../app/store.py) manages six [related tables](../ARCHITECTURE.md#data-model) for shipments, conversations, messages, events, TMS operations and voice jobs. Each TMS operation has a unique idempotency key. Both backends commit the confirmed write status, applicable shipment and conversation changes, and timeline events together.
+
+- **PostgreSQL** uses `DATABASE_URL`. The [Psycopg adapter](../app/postgres.py) pools connections, requires TLS for remote hosts and selects the `ndr_ops` schema inside each transaction. Advisory locks coordinate incident creation by AWB and voice claims by destination.
+- **SQLite** uses `DATABASE_PATH` when `DATABASE_URL` is empty. File databases use write-ahead logging. Incident creation uses `BEGIN IMMEDIATE` to serialize writers.
+- **Evaluation** always uses separate SQLite files under `<DATABASE_PATH>.eval/`. The [evaluation registry](../app/main.py) verifies the AWB with the supplied TMS key and selects a file by the digest of the TMS URL and key. Keys and session mappings stay in memory.
 
 ## 4. TMS integration strategy
 
@@ -41,7 +45,7 @@ Detect Tamil and Devanagari scripts first, then Hinglish vocabulary and English.
 
 ## 7. Frontend and operations dashboard
 
-Build a responsive React/TypeScript console with computed backend metrics, shipment search and filters, status indicators, event timeline, conversation history, message composer, and takeover/resume controls. Empty and error states must be useful. Do not seed or hardcode business metrics; all displayed counts come from persisted backend records.
+The operations console reads metrics, shipment lists, timelines and conversation history from the configured operations store. Operators can search, filter, take over, reply and resume automation. The read-only reviewer dashboard uses [synthetic examples](../app/reviewer_demo.py) and never queries the operations store.
 
 ## 8. Reliability, retries, and idempotency
 
@@ -49,11 +53,11 @@ Bound every HTTP request, limit TMS traffic to 30/minute, retry safe reads on 42
 
 ### Optional voice worker
 
-The reminder transaction inserts the reminder message, timeline entries and either an operator handoff or a scheduled voice job. SQLite stores one job per conversation. A separate worker performs a fresh open-NDR lookup, checks consent and takes a persistent claim before sending a single Twilio request. It polls by provider call ID for the outcome. A crash during dispatch leaves an unknown result for manual review. STOP, customer replies and operator takeover invalidate the scheduled job. Call scripts are fixed and use the conversation language. Only the destination and configured caller number are sent with the script. Live calls default to disabled. See the README for the isolated self-test.
+The reminder transaction inserts the reminder message, timeline entries and either an operator handoff or a scheduled voice job. Both backends enforce one job per conversation through the primary key on `voice_calls.conversation_id`. A worker checks the latest open NDR and consent, claims the job and sends one Twilio request. It polls by provider call ID for the outcome. A crash during dispatch leaves an unknown result for manual review. STOP, customer replies and operator takeover invalidate the scheduled job. Live calls default to disabled. See the [voice demo instructions](../README.md#outbound-voice-fallback).
 
 ## 9. Security and PII protection
 
-Never hardcode credentials. Use environment secrets, TLS, request size limits, strict input validation, optional operations bearer auth, and minimal CORS. Send only allowlisted vocabulary to the optional classifier. Exclude customer text and credentials from logs. Honor STOP persistently. Do not promise refunds, discounts, or delivery times that the carrier has not confirmed. Production deployment should use PostgreSQL with encryption at rest, managed secrets, retention controls, role-based access, and audit export.
+Keep credentials in private environment settings. Restrict access to the operations database, evaluator files and backups. The agent records STOP before contacting the TMS. The classifier receives only approved delivery words and workflow labels. Application logs exclude customer text and credentials. See [access boundaries](../ARCHITECTURE.md#boundaries-and-safety).
 
 ## 10. Testing and evaluation
 
@@ -61,4 +65,6 @@ Use deterministic unit and integration tests for multilingual intents, validatio
 
 ## 11. Deployment strategy
 
-Provide environment documentation, health checks, Dockerfile, and Compose service definition. Local startup uses the standard-library server and SQLite, with the React bundle built once. Production should replace SQLite with PostgreSQL, run multiple workers behind a TLS reverse proxy, keep the TMS credential in a secret manager, and configure reminder worker concurrency and monitoring. The 300-case bundled conversation evaluation runs locally against a fake TMS; the live verification script uses a fresh tenant with the isolation flag.
+Use one application instance because scheduling, rate limiting and evaluator session routing run inside the process. At startup the agent checks interrupted operations against the TMS before serving requests. PostgreSQL initialization errors stop startup. The [health endpoint](../README.md#persistent-operations-storage) reports the active operations backend.
+
+Docker Compose mounts named volumes for SQLite files and logs. Render stores operations history in Neon, while evaluator files and application logs remain on the temporary filesystem. Switching backends does not transfer old conversations. Follow the [deployment guide](../README.md#deployment) when configuring a new instance.

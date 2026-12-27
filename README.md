@@ -4,7 +4,7 @@
 
 A multilingual failed-delivery recovery service and operations console. The Python backend supports PostgreSQL for persistent operations and SQLite for local use. The Python process also serves the compiled React and TypeScript console.
 
-[Feature status](#feature-status) · [Discovery note](docs/discovery.md) · [TMS contract](docs/tms_contract.md) · [AI usage log](#ai-usage-log) · [Verification](docs/verification.md) · [Compose checks](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/workflows/compose.yml)
+[Feature status](#feature-status) · [Architecture](ARCHITECTURE.md) · [Discovery note](docs/discovery.md) · [TMS contract](docs/tms_contract.md) · [AI usage log](#ai-usage-log) · [Verification](docs/verification.md) · [Compose checks](https://github.com/VineelKrishna/dellivery-ndr-rescue/actions/workflows/compose.yml)
 
 ## Feature status
 
@@ -29,6 +29,8 @@ With the console built and `.env` configured, run `python -m app.main` from the 
 On a fresh checkout, copy the template once with `Copy-Item .env.example .env`. Build the frontend with `npm.cmd ci` and `npm.cmd run build` from `frontend`. Skip dependency installation if the existing dependencies are already installed. For development, run `npm.cmd run dev` in that folder with the Python server in a second terminal.
 
 ### Persistent operations storage
+
+The live Render service uses Neon PostgreSQL for operations and customer chat. Evaluator sessions use separate SQLite files in every deployment. See [storage and restart behavior](ARCHITECTURE.md#storage-and-restart-behavior) for details.
 
 Leave `DATABASE_URL` empty for local SQLite. To use PostgreSQL, install the driver with `python -m pip install -r requirements.txt`. The Docker image includes it.
 
@@ -267,15 +269,17 @@ docker compose ps
 docker compose down
 ```
 
-The container serves the UI and API on one port. Set `RESCUE_PORT` to change the loopback port. Named volumes retain SQLite and logs when the service is recreated.
+The container serves the UI and API on one port. Set `RESCUE_PORT` to change the loopback port. Compose reads `DATABASE_URL` from `.env` if present. The `rescue_data` volume retains evaluator files and any SQLite operations database. The `rescue_logs` volume retains application logs.
 
 ### Public evaluator on Render
 
-Create a Blueprint using [render.yaml](render.yaml) from this repository on branch `main`. Review the free plan before applying. The service uses one instance, the host-provided port, and separate generated `OPS_API_TOKEN` and `REVIEWER_API_TOKEN` secrets. The Render environment settings hold both values. Keep the local `.env` private. Share only the reviewer token with reviewers. The public evaluator reads its TMS key from the start request. Polling, paid language models and voice calls are disabled in this profile. The operator dashboard starts empty, while reviewer access always shows the built-in synthetic demo.
+For a new service, create a Blueprint using [render.yaml](render.yaml) from branch `main`. The template starts one instance with SQLite, an empty operations queue and separate generated `OPS_API_TOKEN` and `REVIEWER_API_TOKEN` secrets. It leaves polling, paid language models and voice calls disabled. The evaluator reads its TMS key from the start request. Share only the reviewer token with reviewers.
+
+To match the live service's storage, set `DATABASE_URL` privately in Render using the [PostgreSQL setup instructions](#persistent-operations-storage). Keep `DATABASE_PATH` writable for the evaluator.
 
 Run `python scripts/check_release.py https://YOUR-SERVICE.onrender.com` to verify health, the console, protected operations and both evaluator routes. Add `--sandbox` only for a trusted deployment. It creates a new sandbox tenant and synthetic shipment, tests the two evaluator POSTs, replays STOP and reads back the TMS opt-out. Disable `EVAL_ENABLED` after evaluation.
 
-The free Render filesystem is temporary. Use [persistent operations storage](#persistent-operations-storage) to retain operations history across deployments. Evaluator SQLite files and local log files can still disappear on restart or spin-down. See [Render free service limitations](https://render.com/docs/free).
+The free Render filesystem is temporary. Any SQLite databases and local logs can disappear on restart or spin-down. PostgreSQL operations history survives application redeploys. See [Render free service limitations](https://render.com/docs/free).
 
 ## Known limits
 
